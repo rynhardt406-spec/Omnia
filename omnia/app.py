@@ -1,8 +1,11 @@
 """The Omnia window: a GTK shell around the pages in ui/."""
+import datetime as dt
 import json
 import os
 import sys
 import traceback
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 
@@ -13,12 +16,14 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2  # noqa: E402
 
+from .events import Calendar, Event, parse_event, squash  # noqa: E402
 from .tasks import Store, TaskError, parse_date, parse_entry  # noqa: E402
 
 APP_ID = "io.github.omnia.Omnia"
 UI = Path(__file__).parent / "ui"
 CONFIG = Path(os.environ.get("OMNIA_CONFIG") or Path(GLib.get_user_config_dir(), "omnia", "config.json"))
-DEFAULTS = {"folder": "~/Documents/Obsidian Vault/Omnia", "theme": "night", "width": 1200, "height": 800}
+DEFAULTS = {"folder": "~/Documents/Obsidian Vault/Omnia", "theme": "night", "width": 1200, "height": 800,
+            "view": "month", "google": False, "hidden": [], "add_to": "note"}
 
 
 def load_config():
@@ -31,6 +36,8 @@ def load_config():
         saved = {}
     c = {k: saved[k] if type(saved.get(k)) is type(v) else v for k, v in DEFAULTS.items()}
     c["theme"] = "day" if c["theme"] == "day" else "night"
+    c["view"] = "days" if c["view"] == "days" else "month"
+    c["hidden"] = [x for x in c["hidden"] if isinstance(x, str)]
     return c
 
 
@@ -47,16 +54,24 @@ def vault_of(folder):
     return next((p for p in [folder, *folder.parents] if (p / ".obsidian").is_dir()), None)
 
 
+class Job:
+    """Slow work: run() in the other thread, then done(result) or failed(error) back here."""
+
+    def __init__(self, run, done=lambda r: r, failed=lambda e: None):
+        self.run, self.done, self.failed = run, done, failed
+
+
 class Bridge:
     """What a page may ask for. Each method's result goes back to the page."""
 
-    def __init__(self, store, config):
-        self.store, self.config = store, config
+    def __init__(self, store, config, google=None):
+        self.store, self.config, self._google = store, config, google
+        self.cal = Calendar(store)
 
     def state(self):
         v = vault_of(self.store.folder)
-        return {**self.store.state(), "folder": str(self.store.folder),
-                "vault": v.name if v else None, "theme": self.config["theme"]}
+        return {**self.store.state(), "folder": str(self.store.folder), "vault": v.name if v else None,
+                **{k: self.config[k] for k in ("theme", "view", "google", "hidden", "add_to")}}
 
     def preview(self, text):
         return parse_entry(text, self.store.today())
@@ -77,12 +92,136 @@ class Bridge:
     def delete(self, file, line, raw):
         return self.store.delete(file, line, raw)
 
+    def move(self, file, line, raw, day):
+        return self.store.move(file, line, raw, day)
+
     def undo(self):
-        return self.store.undo()
+        stack = self.store.undo_stack
+        if not stack or not callable(stack[-1][0]):
+            return self.store.undo()
+        last = stack[-1]
+        label = last[-1]
+
+        def drop(_=None):
+            self.store.undo_stack = [u for u in self.store.undo_stack if u is not last]
+            return f"Undone: {label[0].lower() + label[1:]}"
+        return Job(last[0], drop, lambda e: None if getattr(e, "again", False) else drop())
 
     def theme(self, name):
-        self.config["theme"] = "day" if name == "day" else "night"
+        self._set("theme", "day" if name == "day" else "night")
+
+    # ---------- calendar
+    def events(self, lo, hi):
+        today = self.store.today()
+        try:
+            found, bad = self.cal.between(dt.date.fromisoformat(lo), dt.date.fromisoformat(hi))
+            now = self.cal.between(today, today)[0]
+        except (OSError, UnicodeDecodeError):  # state() already says which note it is
+            found, bad, now = [], [], []
+        return {"events": found, "bad": bad, "today": now}
+
+    def preview_event(self, text, day):
+        """What typed words mean as an event, and as a task."""
+        today = self.store.today()
+        t = parse_entry(text, today)
+        e = parse_event(squash(text).removesuffix(" !"), today, dt.date.fromisoformat(day))
+        if not t["due"]:
+            t = {"text": " ".join(filter(None, [e["text"], e["start"]])), "due": e["day"], "high": t["high"]}
+        return {"event": e, "task": t}
+
+    def add_event(self, to, text, when, start, stop, repeat):
+        e = Event.read(text, when, start, stop, repeat, self.store.today())
+        if to == "note":
+            return self._landed(e, self.cal.add(e))
+        return self._ask(lambda g: g.add(to, e), e)
+
+    def edit_event(self, ref, text, when, start, stop, repeat):
+        today = self.store.today()
+        if ref["src"] == "google":
+            was = self._shown(ref)
+            e = Event.read(text, when, start, stop, "", today, (was.start, was.stop))
+            return self._ask(lambda g: g.edit(ref, was, e), e)
+        old = self.cal.event(ref["raw"])
+        odd = old.odd
+        keep = odd and squash(repeat) == odd  # a rule Omnia does not know is left as it is
+        e = replace(Event.read(text, when, start, stop, "" if keep else repeat, today, (old.start, old.stop)), odd=odd if keep else "")
+        return self._landed(e, self.cal.edit(ref["line"], ref["raw"], e))
+
+    def move_event(self, ref, days):
+        if ref["src"] == "google":
+            was = self._shown(ref)
+            return self._ask(lambda g: g.move(ref, was, days))
+        return self.cal.move(ref["line"], ref["raw"], days)
+
+    def skip_event(self, ref):
+        if ref["src"] == "google":
+            return self._ask(lambda g: g.skip(ref))
+        return self.cal.skip(ref["line"], ref["raw"], ref["day"])
+
+    def delete_event(self, ref):
+        if ref["src"] == "google":
+            return self._ask(lambda g: g.delete(ref))
+        return self.cal.delete(ref["line"], ref["raw"])
+
+    def view(self, name):
+        self._set("view", "days" if name == "days" else "month")
+
+    # ---------- Google
+    def google(self, lo, hi, ask):
+        """Google's calendars and their events; ask also has it look for news."""
+        lo, hi, today = dt.date.fromisoformat(lo), dt.date.fromisoformat(hi), self.store.today()
+        hidden = list(self.config["hidden"])
+
+        def run():
+            g = self._service()
+            r = g.look(lo, hi, hidden, ask)
+            near = r["events"] if lo <= today <= hi else g.look(today, today, hidden)["events"]
+            r["today"] = [e for e in near if e["day"] <= str(today) <= e["end"]]
+            return r
+        return Job(run)
+
+    def google_link(self, on):
+        self._set("google", bool(on))
+
+    def google_show(self, cal, on):
+        self._set("hidden", [c for c in self.config["hidden"] if c != cal] + ([] if on else [cal]))
+
+    def add_to(self, cal):
+        self._set("add_to", str(cal))
+
+    def open_accounts(self):
+        from .google import open_accounts
+        open_accounts()
+
+    def _set(self, name, value):
+        self.config[name] = value
         save_config(self.config)
+
+    def _service(self):
+        """Loaded only once someone links Google. Always called in the other thread."""
+        if not self._google:
+            from .google import Google
+            self._google = Google()
+        return self._google
+
+    def _ask(self, change, e=None):
+        """Change something in Google and remember how to undo it."""
+        def done(result):
+            label, undo = result
+            if undo:
+                self.store.undo_stack = [*self.store.undo_stack[-49:], (undo, None, None, label)]
+            return self._landed(e, label) if e else label
+        return Job(lambda: change(self._service()), done)
+
+    @staticmethod
+    def _landed(e, said):
+        return {"said": said, "day": str(e.day), "end": str(e.last or e.day)}
+
+    @staticmethod
+    def _shown(ref):
+        """A Google event as the page showed it."""
+        day, end = dt.date.fromisoformat(ref["day"]), dt.date.fromisoformat(ref["end"])
+        return Event(squash(ref["text"]), day, end if end > day else None, ref["start"] or None, ref["stop"] or None)
 
     def open_note(self, file):
         self.obsidian(self.store.path(file).relative_to(self.vault()).as_posix())
@@ -113,6 +252,7 @@ class Page(WebKit2.WebView):
     def __init__(self, bridge):
         super().__init__(user_content_manager=WebKit2.UserContentManager())
         self.bridge, self.seen = bridge, None
+        self.worker = ThreadPoolExecutor(1, "google")
         m = self.get_user_content_manager()
         m.connect("script-message-received::omnia", self.on_message)
         m.register_script_message_handler("omnia")
@@ -137,17 +277,35 @@ class Page(WebKit2.WebView):
 
     def on_message(self, _manager, result):
         msg = json.loads(result.get_js_value().to_string())
-        out = {"id": msg["id"]}
-        try:
+
+        def work():
             if msg["do"] not in ALLOWED:
                 raise TaskError("Unknown request.")
-            out["ok"] = getattr(self.bridge, msg["do"])(*msg["args"])
+            return getattr(self.bridge, msg["do"])(*msg["args"])
+        self.answer(msg["id"], work)
+
+    def answer(self, id, work):
+        out = {"id": id}
+        try:
+            r = work()
+            if isinstance(r, Job):
+                self.worker.submit(r.run).add_done_callback(lambda f: GLib.idle_add(self.finish, id, r, f))
+                return
+            out["ok"] = r
         except TaskError as e:
             out["error"] = str(e)
         except Exception as e:  # show it rather than leave the page waiting
             traceback.print_exc()
             out["error"] = f"Something went wrong: {e}"
         self.send("reply", out)
+
+    def finish(self, id, job, future):
+        def work():
+            if future.exception():
+                job.failed(future.exception())
+            return job.done(future.result())
+        self.answer(id, work)
+        return False
 
     def send(self, name, data):
         self.evaluate_javascript(f"window.omnia&&omnia.{name}({json.dumps(data)})", -1, None, None, None, None)
@@ -175,7 +333,9 @@ class Omnia(Gtk.Application):
         self.win = Gtk.ApplicationWindow(application=self, title="Omnia", icon_name="omnia")
         self.win.set_default_size(int(c["width"]), int(c["height"]))
         self.win.set_size_request(480, 400)
-        self.win.add(Page(Bridge(Store(Path(c["folder"]).expanduser()), c)))
+        page = Page(Bridge(Store(Path(c["folder"]).expanduser()), c))
+        self.win.add(page)
+        self.win.connect("notify::is-active", lambda w, _: w.is_active() and page.send("woke", None))
         self.win.connect("delete-event", self.on_close)
         self.win.show_all()
 

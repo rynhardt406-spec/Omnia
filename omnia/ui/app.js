@@ -15,6 +15,7 @@ window.omnia = {
     "error" in r ? no(new Error(r.error)) : ok(r.ok);
   },
   changed: () => refresh(),
+  woke: () => freshen(),
 };
 
 const el = (tag, props = {}, ...kids) => {
@@ -31,20 +32,26 @@ const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")
 const plus = (s, n) => { const d = at(s); d.setDate(d.getDate() + n); return iso(d); };
 const DAY = "Sun Mon Tue Wed Thu Fri Sat".split(" "), MON = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 const nice = s => { const d = at(s); return `${DAY[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}` + (d.getFullYear() === at(S.today).getFullYear() || s < plus(S.today, 200) && s > S.today ? "" : ` ${d.getFullYear()}`); };
+// For a day someone may type over: it has to read back as the same day.
+const typable = s => { const d = at(s); return `${DAY[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}` + (s >= S.today && s < plus(S.today, 300) ? "" : ` ${d.getFullYear()}`); };
 const late = s => { const n = Math.round((at(S.today) - at(s)) / 864e5); return `${n} day${n > 1 ? "s" : ""} late`; };
 
 // ---------- state
-let S = null, shown = "", focusKey = null, busy = false;
-let editing = null;  // {k, t, form}: the one open editor
+let S = null, shown = "", focusKey = null, busy = false, page = "task";
+let editing = null;  // {k, t, where, form}: the one open editor
 // A task can show in two panels, so the panel is part of its key.
 const key = (t, where) => where + "\n" + t.file + "\n" + t.line;
 
 async function refresh() {
   try {
-    const s = await call("state"), text = JSON.stringify(s);
+    const s = await call("state");
+    newDay(s.today);
+    const span = spanOf(), ev = await call("events", ...span), text = JSON.stringify([s, ev, span]);
     if (text === shown) return;  // a redraw could swallow a click
     const unread = S && S.unread.join(", ");
+    s.unread.push(...ev.bad);
     S = s;
+    E = ev;
     shown = text;
     draw();
     if (S.unread.join(", ") !== (unread || "")) say(S.unread.length ? `Could not read ${S.unread.join(", ")}.` : "", !!S.unread.length);
@@ -59,16 +66,25 @@ function say(text, bad = false, undo = false) {
 async function act(name, ...args) {
   if (busy) return false;  // a double click or a held key counts once
   busy = true;
+  const slow = setTimeout(() => say("Waiting for Google…"), 600);
   try {
-    const said = await call(name, ...args);
-    await refresh();
-    say(said, false, name !== "undo" && S.canUndo);
+    const did = await call(name, ...args);
+    clearTimeout(slow);
+    await landed(did, name === "undo" || args.some(a => a?.src === "google" || G?.calendars.some(c => c.id === a)));
+    say(did.said || did, false, name !== "undo" && S.canUndo);
     return true;
   } catch (e) {
+    clearTimeout(slow);
     await refresh();
     say(e.message, true);
     return false;
   } finally { busy = false; }
+}
+// After a change: reload, and look at the day it ended up on.
+async function landed(did, google) {
+  if (did.day && page === "cal") look(did.day, did.end);
+  await refresh();
+  if (google) await pull();
 }
 
 // ---------- task page
@@ -97,11 +113,12 @@ function words(text) {
 function row(t, where) {
   const k = key(t, where);
   if (editing?.k === k) return editing.form ||= editor(t, k);
+  const onDay = where === "Day";  // under a heading that already names the day
   const note = t.file.replace(/\.md$/i, "");
   let right = null;
   if (t.done) right = t.doneOn && t.doneOn !== S.today ? nice(t.doneOn) : "done";
   else if (t.due && t.due < S.today) right = el("span", {class: "om-late"}, late(t.due));
-  else if (t.due && t.due > S.today) right = nice(t.due);
+  else if (t.due && t.due > S.today && !onDay) right = nice(t.due);
   else if (t.due && where === "Tasks") right = "today";
   else if (t.repeat) right = "repeats";
   const src = note !== "Tasks" && el("button", {class: "src", tabindex: -1, title: `Open ${t.file} in Obsidian`,
@@ -120,20 +137,33 @@ function row(t, where) {
       onclick: e => { e.stopPropagation(); e.preventDefault(); tick(t); }}),
     el("span", {class: "t"}, !t.done && t.rank < 2 && el("span", {class: "hi", title: "Important"}, "! "), ...words(t.text)),
     el("span", {class: "om-r om-muted"}, right, right && src ? ", " : null, src));
+  r.item = t;
   return r;
 }
 const tick = t => act("toggle", t.file, t.line, t.raw);
 const remove = t => act("delete", t.file, t.line, t.raw);
 function edit(t, k) {
-  if (editing) { say("Save or cancel the task you are editing first."); editing.form.querySelector("input").focus(); return; }
+  if (!leave()) return;
   editing = {k, t, where: k.split("\n")[0]};
   say("");
   draw();
+}
+// Close the open editor if nothing was typed in it.
+const typedIn = form => JSON.stringify([...form.querySelectorAll("input,[aria-pressed]")].map(i => i.value + i.ariaPressed));
+function leave() {
+  if (editing?.form && editing.form.was !== typedIn(editing.form)) {
+    say("Save or cancel what you are editing first.");
+    editing.form.querySelector("input").focus();
+    return false;
+  }
+  editing = null;
+  return true;
 }
 function closeEdit() { focusKey = editing.k; editing = null; draw(true); }
 // Notes can change while an editor is open: follow its task to its new line.
 function followEdit() {
   const {t, where} = editing;
+  if (t.src) return followEvent();
   const same = S.tasks.filter(x => x.file === t.file && x.raw === t.raw).sort((a, b) => Math.abs(a.line - t.line) - Math.abs(b.line - t.line))[0];
   if (same) t.line = same.line;
   editing.k = same ? key(t, where) : null;  // never sit in for a different task
@@ -143,7 +173,7 @@ function followEdit() {
 function editor(t, k) {
   let high = t.rank < 2;
   const text = el("input", {value: t.text, spellcheck: "false"});
-  const when = el("input", {value: t.due ? nice(t.due) : "", placeholder: "fri, 5 jan, tomorrow", spellcheck: "false"});
+  const when = el("input", {value: t.due ? typable(t.due) : "", placeholder: "fri, 5 jan, tomorrow", spellcheck: "false"});
   let typed = false;
   when.oninput = () => { typed = true; note.textContent = ""; };
   const note = el("p", {class: "bad", role: "alert"});
@@ -151,19 +181,7 @@ function editor(t, k) {
   const imp = el("button", {class: "om-btn", type: "button", "aria-pressed": String(high), onclick: () => { high = !high; imp.setAttribute("aria-pressed", high); }}, "Important");
   const btn = (label, fn, c = "") => el("button", {class: "om-btn " + c, type: "button", onclick: fn}, label);
   const form = el("form", {class: "edit", "data-key": k,
-    onsubmit: async e => {
-      e.preventDefault();
-      if (busy) return;
-      busy = true;
-      try {
-        const said = await call("edit", t.file, t.line, t.raw, text.value, typed ? when.value : t.due || "", high);
-        focusKey = editing.k;
-        editing = null;
-        await refresh();
-        draw(true);
-        say(said, false, said !== "Nothing changed" && S.canUndo);
-      } catch (x) { note.textContent = x.message; } finally { busy = false; }
-    },
+    onsubmit: saver(note, () => call("edit", t.file, t.line, t.raw, text.value, typed ? when.value : t.due || "", high)),
     onkeydown: e => { if (e.key === "Escape") { e.stopPropagation(); closeEdit(); } }},
     el("label", {class: "om-field"}, "Task", text),
     el("label", {class: "om-field"}, "Day", when),
@@ -171,8 +189,28 @@ function editor(t, k) {
     note,
     el("div", {class: "om-wrap"}, el("button", {class: "om-btn p"}, "Save"), btn("Cancel", closeEdit),
       btn("Open note", () => call("open_note", t.file).catch(x => note.textContent = x.message)),
-      btn("Delete", () => { focusKey = editing.k; editing = null; draw(true); remove(t); }, "w")));
-  requestAnimationFrame(() => { text.focus(); text.setSelectionRange(text.value.length, text.value.length); form.scrollIntoView({block: "nearest"}); });
+      btn("Delete", () => { closeEdit(); remove(t); }, "w")));
+  return opened(form, text);
+}
+// What every editor does on Save. run() resolves with what was done.
+const saver = (note, run, google = false) => async e => {
+  e.preventDefault();
+  if (busy) return;
+  busy = true;
+  const slow = setTimeout(() => note.textContent = "Waiting for Google…", 600);
+  try {
+    const did = await run(), said = did.said || did;
+    clearTimeout(slow);
+    focusKey = editing?.k;
+    editing = null;
+    await landed(did, google);
+    draw(true);
+    say(said, false, said !== "Nothing changed" && S.canUndo);
+  } catch (x) { clearTimeout(slow); note.textContent = x.message; } finally { busy = false; }
+};
+function opened(form, first) {
+  form.was = typedIn(form);
+  requestAnimationFrame(() => { first.focus(); first.setSelectionRange(first.value.length, first.value.length); form.scrollIntoView({block: "nearest"}); });
   return form;
 }
 
@@ -187,56 +225,93 @@ function draw(focusRow = false) {
   const g = sort(S.tasks), left = g.today.filter(t => !t.done).length, main = $("main"), top = main.scrollTop;
   const was = document.activeElement, hadRow = focusRow || was.classList.contains("om-task"), order = [...document.querySelectorAll("[data-key]")].map(e => e.dataset.key);
   side(`${g.today.length - left} of ${g.today.length}`);
+  words4page();
   if (S.missing) {
     main.replaceChildren(el("p", {class: "om-body om-late"}, `The folder ${S.folder} is missing. Put it back and Omnia will carry on.`));
     return;
   }
   const found = !editing || followEdit(), caret = editing?.form?.contains(was) && was.tagName === "INPUT" && [was.selectionStart, was.selectionEnd];
-  main.replaceChildren(
+  const settle = page === "cal" && holdScroll();
+  main.className = page;
+  main.replaceChildren(...(page === "cal" ? calendar() : [
     el("div", {class: "om-grid"},
       panel("Today", `${left} left`, g.today, "Nothing for today."),
       panel("Next 7 days", g.week.length, g.week, "Nothing planned.")),
     el("div", {class: "om-grid"},
       panel("Tasks", g.all.length, g.all, "Every task you add shows up here."),
-      panel("Done", g.done.length, g.done.slice(0, 50), "Finished tasks move here the next day.")));
+      panel("Done", g.done.length, g.done.slice(0, 50), "Finished tasks move here the next day."))]));
   main.scrollTop = top;
+  if (settle) settle();
+  if (was.matches(".cell")) focusCell();
   if (editing && !(editing.form?.isConnected)) {
     // Its task is gone or was reworded outside: keep what was typed in view.
-    main.prepend(editing.form);
-    if (!found) editing.form.querySelector(".bad").textContent = "This task was changed in Obsidian. Copy what you need, then press Cancel.";
+    page === "cal" ? main.querySelector(".bar").after(editing.form) : main.prepend(editing.form);
+    if (!found) editing.form.querySelector(".bad").textContent = `This ${editing.t.src ? "event" : "task"} was changed in ${editing.t.src === "google" ? "Google" : "Obsidian"}. Copy what you need, then press Cancel.`;
   }
   if (caret) { was.focus(); was.setSelectionRange(...caret); }
   // Keep the keyboard where it was, or on the next row if that one left.
   if (hadRow) {
     const rows = [...document.querySelectorAll(".om-task")];
-    (rows.find(r => r.dataset.key === focusKey) || rows[Math.min(order.indexOf(focusKey), rows.length - 1)])?.focus();
+    const next = rows.find(r => r.dataset.key === focusKey) || rows[Math.min(order.indexOf(focusKey), rows.length - 1)];
+    // Focus scrolls to its row, which would undo a jump to another day.
+    const box = main.getBoundingClientRect(), y = next?.getBoundingClientRect();
+    if (!settle || C.view === "month" || y && y.top > box.top + 44 && y.bottom < box.bottom) next?.focus();
   }
 }
 
-// ---------- sidebar: only TASK exists so far
+// ---------- sidebar: the pages that exist open, the rest wait
 const FN = [["DAY", "home"], ["TASK"], ["CAL", "calendar"], ["PLAN", "planning"], ["NOTE", "notes"], ["LOG", "journal"], ["WORD", "Bible"], ["PRAY", "prayer"], ["FOOD", "diet"], ["GYM", "training"], ["BOOK", "reading"], ["FILM", "films"], ["PICS", "photos"], ["HEAT", "habits"], ["WEEK", "review"], ["LINK", "links"]];
-const side = count => $("side").replaceChildren(...FN.map(([c, d]) => c === "TASK"
-  ? el("button", {"aria-current": "page"}, el("b", {}, c), el("span", {}, count))
-  : el("button", {disabled: true, title: "Not built yet"}, el("b", {}, c), el("span", {}, d))));
+const side = tasks => {
+  const now = {TASK: tasks, CAL: nextUp()};
+  $("side").replaceChildren(...FN.map(([c, d]) => c in now
+    ? el("button", {"aria-current": c.toLowerCase() === page && "page", onclick: () => go(c.toLowerCase())}, el("b", {}, c), el("span", {}, now[c]))
+    : el("button", {disabled: true, title: "Not built yet"}, el("b", {}, c), el("span", {}, d))));
+};
+function go(name) {
+  if (name === page || !leave()) return;
+  page = name;
+  say("");
+  $("main").scrollTop = 0;
+  if (page === "cal") look(C.sel);
+  draw();
+  if (page === "cal") { refresh(); pull(); }
+}
+// The parts around the page that say what it does.
+function words4page() {
+  const cal = page === "cal", keys = cal ? [["/", "add"], ["Arrows", "day"], ["Enter", "new"], ["PgDn", "month"], ["T", "today"]] : [["/", "add"], ["Space", "tick"], ["Enter", "edit"], ["Del", "delete"]];
+  $("code").textContent = cal ? "CAL" : "TASK";
+  $("cmd").placeholder = cal ? "Write an event: Dentist tue 9:00-10:00" : "Write a task, then a day: Call Sam fri";
+  $("cmd").ariaLabel = cal ? "Add to the calendar" : "Add a task";
+  $("keys").replaceChildren(...keys.flatMap(([k, v]) => [el("span", {class: "om-key"}, k), ` ${v} \u00a0`]));
+}
 
 // ---------- command line
 const cmd = $("cmd"), menu = $("menu");
-let picks = [], pick = 0, asked = 0;
+let picks = [], pick = 0, asked = 0, pickedFor = "";
+const about = typed => [page, C.sel, typed].join("\n");
+// What Enter could do with the typed words, best first. Each has a run().
+async function options(typed) {
+  const to = {task: "TASK", cal: "CAL"}[typed.toLowerCase()];
+  const jump = to && to.toLowerCase() !== page ? [{code: to, label: `Go to ${to}`, note: "page", go: () => go(to.toLowerCase())}] : [];
+  if (page === "cal") return [...jump, ...await calOptions(typed)];
+  const p = await call("preview", typed);
+  const task = (p, how = "") => ({code: "TASK", label: `Add “${p.text}”${how}`, note: [p.high && "important", p.due ? (p.due === S.today ? "today" : nice(p.due)) : "no date"].filter(Boolean).join(", "), args: ["add", p.text, p.due, p.high]});
+  return [...jump, task(p), ...(p.due || p.high ? [task({text: typed, due: null, high: false}, " exactly as typed")] : []), ...await timed(typed)];
+}
 async function suggest() {
   const typed = cmd.value.trim(), n = ++asked;
   if (!typed) { picks = []; return paint(); }
-  const p = await call("preview", typed);
+  const found = await options(typed);
   if (n !== asked) return;  // a newer keystroke is on its way
-  picks = [p];
-  if (p.due || p.high) picks.push({text: typed, due: null, high: false, plain: true});
+  picks = found;
+  pickedFor = about(typed);
   pick = 0;
   paint();
 }
 function paint() {
   menu.replaceChildren(...picks.map((p, i) => el("li", {role: "option", "aria-selected": String(i === pick),
     onpointerdown: e => { e.preventDefault(); pick = i; submit(); }},
-    el("b", {}, "TASK"), el("span", {}, p.plain ? `Add “${p.text}” exactly as typed` : `Add “${p.text}”`),
-    el("span", {class: "om-muted"}, [p.high && "important", p.due ? (p.due === S.today ? "today" : nice(p.due)) : "no date"].filter(Boolean).join(", ")))));
+    el("b", {}, p.code), el("span", {}, p.label), el("span", {class: "om-muted"}, p.note))));
   menu.hidden = !picks.length;
   cmd.setAttribute("aria-expanded", String(!!picks.length));
 }
@@ -244,14 +319,14 @@ async function submit() {
   const typed = cmd.value.trim();
   if (!typed) return cmd.focus();
   if (busy) return;
-  // Enter can beat the preview, so read the words again if it has.
-  const plain = pick && picks[pick].plain && picks[pick].text === typed;
   let p = picks[pick];
-  if (!plain) {
+  if (!p || pickedFor !== about(typed)) {  // Enter can beat the preview
     busy = true;
-    try { p = await call("preview", typed); } catch (e) { return say(e.message, true); } finally { busy = false; }
+    try { p = (await options(typed))[0]; } catch (e) { return say(e.message, true); } finally { busy = false; }
   }
-  if (await act("add", p.text, p.due, p.high)) { cmd.value = ""; picks = []; asked++; paint(); }
+  if (!p.go && page === "cal" && !leave()) return;
+  if (p.go || await act(...p.args)) { cmd.value = ""; picks = []; asked++; paint(); }
+  if (p.go) { cmd.blur(); p.go(); }
 }
 cmd.oninput = () => { pick = 0; return suggest(); };
 cmd.onfocus = suggest;
@@ -273,6 +348,7 @@ $("theme").onclick = async () => { if (!S) return; S.theme = S.theme === "night"
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT" || editing) return;
   if (e.key === "/") cmd.focus();
+  else if (page === "cal" && calKey(e)) ;
   else if (e.ctrlKey && e.key === "z") act("undo");
   else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     const rows = [...document.querySelectorAll(".om-task")], i = rows.indexOf(document.activeElement);
@@ -283,4 +359,3 @@ document.addEventListener("keydown", e => {
 const clock = () => { const d = new Date(); $("clock").textContent = `${DAY[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}, ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 clock();
 setInterval(clock, 5000);
-refresh();

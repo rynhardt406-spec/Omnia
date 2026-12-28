@@ -96,8 +96,9 @@ def valid_date(s):
         return None
 
 
-def parse_note(text, file):
-    out, fence = [], None
+def live_lines(text):
+    """The numbered lines of a note, without those inside ``` code blocks."""
+    fence = None
     for i, raw in enumerate(text.split("\n")):
         f = FENCE.match(raw)
         if f and fence is None and not (f[1][0] == "`" and "`" in f[2]):
@@ -107,6 +108,12 @@ def parse_note(text, file):
             if f and f[1][0] == fence[0] and len(f[1]) >= len(fence) and not f[2].strip():
                 fence = None
             continue
+        yield i, raw
+
+
+def parse_note(text, file):
+    out = []
+    for i, raw in live_lines(text):
         try:
             t = Line(raw)
         except ValueError:
@@ -269,7 +276,7 @@ class Store:
         if not (0 <= line < len(lines) and lines[line] == raw):
             same = [i for i, x in enumerate(lines) if x == raw]
             if len(same) != 1:
-                raise TaskError("That task was just changed in Obsidian. Try again.")
+                raise TaskError("That was just changed in Obsidian. Try again.")
             line = same[0]
         return path, text, lines, line
 
@@ -332,9 +339,7 @@ class Store:
             raise TaskError(f"“{when}” is not a date I know. Try fri, 5 jan or tomorrow.")
         due = due.isoformat() if due else None
         if due != shown:
-            if not due:
-                t.set("scheduled", None, "")
-            t.set("due", due, f"📅 {due}")
+            self.redate(t, due)
         if high != (PRIORITY.get(t.get("priority"), 3) < 2):
             t.set("priority", HIGH if high else None, HIGH)
         lines[i] = t.render()
@@ -343,8 +348,30 @@ class Store:
         self.write(path, before, "\n".join(lines), f"Changed “{t.text}”")
         return f"Changed “{t.text}”"
 
-    def delete(self, file, line, raw):
-        """Remove the task and whatever is indented under it."""
+    def move(self, file, line, raw, day):
+        """Give a task another day, keeping everything else on its line."""
+        path, before, lines, i = self.locate(file, line, raw)
+        t = Line(raw)
+        self.redate(t, self.date(day))
+        lines[i] = t.render()
+        if lines[i] == raw:
+            return "Nothing changed"
+        label = f"Moved “{t.text}”"
+        self.write(path, before, "\n".join(lines), label)
+        return label
+
+    @staticmethod
+    def redate(t, day):
+        """Change the date Omnia shows: 📅, or ⏳ when that is all there is."""
+        if day and t.get("scheduled") and not t.get("due"):
+            t.set("scheduled", day, f"⏳ {day}")
+            return
+        if not day:
+            t.set("scheduled", None, "")
+        t.set("due", day, f"📅 {day}")
+
+    def delete(self, file, line, raw, name=None):
+        """Remove a line and whatever is indented under it."""
         path, before, lines, i = self.locate(file, line, raw)
         depth = lambda s: len(s) - len(s.lstrip())
         end = i + 1
@@ -352,7 +379,7 @@ class Store:
             end += 1
         under = end - i - 1
         del lines[i:end]
-        label = f"Deleted “{Line(raw).text}”"
+        label = f"Deleted “{name or Line(raw).text}”"
         if under:
             label += f" and {under} line{'s' if under > 1 else ''} under it"
         self.write(path, before, "\n".join(lines), label)
@@ -370,6 +397,6 @@ class Store:
             self.undo_stack = [u for u in self.undo_stack if u[0] != path]
             raise TaskError(f"{path.name} has changed since, so that cannot be undone here.")
         # A note Omnia made itself is emptied, never deleted.
-        self.write(path, after, "# Tasks\n" if before is None else before, None)
+        self.write(path, after, f"# {path.stem}\n" if before is None else before, None)
         self.undo_stack.pop()
         return f"Undone: {label[0].lower() + label[1:]}"
