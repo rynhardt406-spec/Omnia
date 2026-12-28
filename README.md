@@ -37,4 +37,9 @@ The folder is set in `~/.config/omnia/config.json`.
 | `omnia/app.py` | The window, and what the page may ask for |
 | `omnia/ui/` | The page |
 
-Tests: `python3 tests/test_tasks.py`
+Tests, which only use throwaway folders:
+
+```
+python3 tests/test_tasks.py   # reading and changing notes
+python3 tests/check_ui.py     # the page itself, in a hidden window
+```

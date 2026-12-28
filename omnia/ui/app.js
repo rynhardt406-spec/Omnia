@@ -34,16 +34,20 @@ const nice = s => { const d = at(s); return `${DAY[d.getDay()]} ${d.getDate()} $
 const late = s => { const n = Math.round((at(S.today) - at(s)) / 864e5); return `${n} day${n > 1 ? "s" : ""} late`; };
 
 // ---------- state
-let S = null, editing = null, stale = false, focusKey = null;
+let S = null, shown = "", focusKey = null, busy = false;
+let editing = null;  // {k, t, form}: the one open editor
 // A task can show in two panels, so the panel is part of its key.
 const key = (t, where) => where + "\n" + t.file + "\n" + t.line;
 
 async function refresh() {
   try {
-    const s = await call("state");
-    if (editing) { stale = true; return; }  // never redraw under someone typing
+    const s = await call("state"), text = JSON.stringify(s);
+    if (text === shown) return;  // a redraw could swallow a click
+    const unread = S && S.unread.join(", ");
     S = s;
+    shown = text;
     draw();
+    if (S.unread.join(", ") !== (unread || "")) say(S.unread.length ? `Could not read ${S.unread.join(", ")}.` : "", !!S.unread.length);
   } catch (e) { say(e.message, true); }
 }
 function say(text, bad = false, undo = false) {
@@ -53,6 +57,8 @@ function say(text, bad = false, undo = false) {
 }
 // Run a change, report it, then reload from the notes.
 async function act(name, ...args) {
+  if (busy) return false;  // a double click or a held key counts once
+  busy = true;
   try {
     const said = await call(name, ...args);
     await refresh();
@@ -62,7 +68,7 @@ async function act(name, ...args) {
     await refresh();
     say(e.message, true);
     return false;
-  }
+  } finally { busy = false; }
 }
 
 // ---------- task page
@@ -90,7 +96,7 @@ function words(text) {
 
 function row(t, where) {
   const k = key(t, where);
-  if (editing === k) return editor(t, k);
+  if (editing?.k === k) return editing.form ||= editor(t, k);
   const note = t.file.replace(/\.md$/i, "");
   let right = null;
   if (t.done) right = t.doneOn && t.doneOn !== S.today ? nice(t.doneOn) : "done";
@@ -101,11 +107,11 @@ function row(t, where) {
   const src = note !== "Tasks" && el("button", {class: "src", tabindex: -1, title: `Open ${t.file} in Obsidian`,
     onclick: e => { e.stopPropagation(); call("open_note", t.file).catch(x => say(x.message, true)); }}, note.split("/").pop());
   const r = el("div", {class: "om-row om-task", tabindex: 0, "data-key": k,
-    onclick: () => edit(k), onfocus: () => focusKey = k,
+    onclick: () => edit(t, k), onfocus: () => focusKey = k,
     onkeydown: e => {
       if (e.target !== r) return;
       if (e.key === " ") tick(t);
-      else if (e.key === "Enter") edit(k);
+      else if (e.key === "Enter") edit(t, k);
       else if (e.key === "Delete") remove(t);
       else return;
       e.preventDefault();
@@ -118,8 +124,21 @@ function row(t, where) {
 }
 const tick = t => act("toggle", t.file, t.line, t.raw);
 const remove = t => act("delete", t.file, t.line, t.raw);
-function edit(k) { if (editing) return; editing = k; say(""); draw(); }
-function closeEdit() { editing = null; if (stale) { stale = false; refresh(); } else draw(); }
+function edit(t, k) {
+  if (editing) { say("Save or cancel the task you are editing first."); editing.form.querySelector("input").focus(); return; }
+  editing = {k, t, where: k.split("\n")[0]};
+  say("");
+  draw();
+}
+function closeEdit() { focusKey = editing.k; editing = null; draw(true); }
+// Notes can change while an editor is open: follow its task to its new line.
+function followEdit() {
+  const {t, where} = editing;
+  const same = S.tasks.filter(x => x.file === t.file && x.raw === t.raw).sort((a, b) => Math.abs(a.line - t.line) - Math.abs(b.line - t.line))[0];
+  if (same) t.line = same.line;
+  editing.k = same ? key(t, where) : null;  // never sit in for a different task
+  return !!same;
+}
 
 function editor(t, k) {
   let high = t.rank < 2;
@@ -134,12 +153,16 @@ function editor(t, k) {
   const form = el("form", {class: "edit", "data-key": k,
     onsubmit: async e => {
       e.preventDefault();
+      if (busy) return;
+      busy = true;
       try {
         const said = await call("edit", t.file, t.line, t.raw, text.value, typed ? when.value : t.due || "", high);
-        editing = null; stale = false;
+        focusKey = editing.k;
+        editing = null;
         await refresh();
+        draw(true);
         say(said, false, said !== "Nothing changed" && S.canUndo);
-      } catch (x) { note.textContent = x.message; }
+      } catch (x) { note.textContent = x.message; } finally { busy = false; }
     },
     onkeydown: e => { if (e.key === "Escape") { e.stopPropagation(); closeEdit(); } }},
     el("label", {class: "om-field"}, "Task", text),
@@ -148,7 +171,7 @@ function editor(t, k) {
     note,
     el("div", {class: "om-wrap"}, el("button", {class: "om-btn p"}, "Save"), btn("Cancel", closeEdit),
       btn("Open note", () => call("open_note", t.file).catch(x => note.textContent = x.message)),
-      btn("Delete", () => { editing = null; stale = false; remove(t); }, "w")));
+      btn("Delete", () => { focusKey = editing.k; editing = null; draw(true); remove(t); }, "w")));
   requestAnimationFrame(() => { text.focus(); text.setSelectionRange(text.value.length, text.value.length); form.scrollIntoView({block: "nearest"}); });
   return form;
 }
@@ -157,17 +180,18 @@ const panel = (title, right, tasks, empty) => el("section", {class: "om-panel", 
   el("header", {}, el("b", {}, "TASK"), el("span", {}, title), el("span", {class: "om-r om-muted"}, right)),
   ...(tasks.length ? tasks.map(t => row(t, title)) : [el("p", {class: "none"}, empty)]));
 
-function draw() {
+function draw(focusRow = false) {
   document.documentElement.dataset.theme = S.theme;
   $("theme").textContent = S.theme === "night" ? "Day theme" : "Night theme";
   $("vault").textContent = S.vault ? "Vault: " + S.vault : "Folder: " + S.folder;
   const g = sort(S.tasks), left = g.today.filter(t => !t.done).length, main = $("main"), top = main.scrollTop;
-  const hadRow = document.activeElement.dataset?.key, order = [...document.querySelectorAll("[data-key]")].map(e => e.dataset.key);
+  const was = document.activeElement, hadRow = focusRow || was.classList.contains("om-task"), order = [...document.querySelectorAll("[data-key]")].map(e => e.dataset.key);
   side(`${g.today.length - left} of ${g.today.length}`);
   if (S.missing) {
     main.replaceChildren(el("p", {class: "om-body om-late"}, `The folder ${S.folder} is missing. Put it back and Omnia will carry on.`));
     return;
   }
+  const found = !editing || followEdit(), caret = editing?.form?.contains(was) && was.tagName === "INPUT" && [was.selectionStart, was.selectionEnd];
   main.replaceChildren(
     el("div", {class: "om-grid"},
       panel("Today", `${left} left`, g.today, "Nothing for today."),
@@ -176,9 +200,14 @@ function draw() {
       panel("Tasks", g.all.length, g.all, "Every task you add shows up here."),
       panel("Done", g.done.length, g.done.slice(0, 50), "Finished tasks move here the next day.")));
   main.scrollTop = top;
-  if (S.unread.length) say(`Could not read ${S.unread.join(", ")}.`, true);
+  if (editing && !(editing.form?.isConnected)) {
+    // Its task is gone or was reworded outside: keep what was typed in view.
+    main.prepend(editing.form);
+    if (!found) editing.form.querySelector(".bad").textContent = "This task was changed in Obsidian. Copy what you need, then press Cancel.";
+  }
+  if (caret) { was.focus(); was.setSelectionRange(...caret); }
   // Keep the keyboard where it was, or on the next row if that one left.
-  if (hadRow && !editing) {
+  if (hadRow) {
     const rows = [...document.querySelectorAll(".om-task")];
     (rows.find(r => r.dataset.key === focusKey) || rows[Math.min(order.indexOf(focusKey), rows.length - 1)])?.focus();
   }
@@ -214,14 +243,21 @@ function paint() {
 async function submit() {
   const typed = cmd.value.trim();
   if (!typed) return cmd.focus();
+  if (busy) return;
   // Enter can beat the preview, so read the words again if it has.
-  const p = pick ? picks[pick] : await call("preview", typed);
+  const plain = pick && picks[pick].plain && picks[pick].text === typed;
+  let p = picks[pick];
+  if (!plain) {
+    busy = true;
+    try { p = await call("preview", typed); } catch (e) { return say(e.message, true); } finally { busy = false; }
+  }
   if (await act("add", p.text, p.due, p.high)) { cmd.value = ""; picks = []; asked++; paint(); }
 }
-cmd.oninput = suggest;
+cmd.oninput = () => { pick = 0; return suggest(); };
 cmd.onfocus = suggest;
 cmd.onblur = () => { menu.hidden = true; };
 cmd.onkeydown = e => {
+  if (e.isComposing) return;
   if (e.key === "Enter") submit();
   else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && picks.length) { pick = (pick + 1) % picks.length; paint(); }
   else if (e.key === "Escape") { cmd.value = ""; suggest(); cmd.blur(); }
@@ -233,7 +269,7 @@ $("go").onclick = submit;
 
 // ---------- keys, clock, theme
 $("undo").onclick = () => act("undo");
-$("theme").onclick = async () => { S.theme = S.theme === "night" ? "day" : "night"; document.documentElement.dataset.theme = S.theme; $("theme").textContent = S.theme === "night" ? "Day theme" : "Night theme"; await call("theme", S.theme); };
+$("theme").onclick = async () => { if (!S) return; S.theme = S.theme === "night" ? "day" : "night"; document.documentElement.dataset.theme = S.theme; $("theme").textContent = S.theme === "night" ? "Day theme" : "Night theme"; await call("theme", S.theme); };
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT" || editing) return;
   if (e.key === "/") cmd.focus();

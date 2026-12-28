@@ -22,10 +22,16 @@ DEFAULTS = {"folder": "~/Documents/Obsidian Vault/Omnia", "theme": "night", "wid
 
 
 def load_config():
+    """Settings from the file, with a default for anything missing or odd."""
     try:
-        return {**DEFAULTS, **json.loads(CONFIG.read_text())}
+        saved = json.loads(CONFIG.read_text())
     except (OSError, ValueError):
-        return dict(DEFAULTS)
+        saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    c = {k: saved[k] if type(saved.get(k)) is type(v) else v for k, v in DEFAULTS.items()}
+    c["theme"] = "day" if c["theme"] == "day" else "night"
+    return c
 
 
 def save_config(c):
@@ -102,6 +108,8 @@ ALLOWED = {n for n in vars(Bridge) if not n.startswith("_")} - {"vault", "obsidi
 
 
 class Page(WebKit2.WebView):
+    CHECK_EVERY = 1500  # ms between looks at the notes
+
     def __init__(self, bridge):
         super().__init__(user_content_manager=WebKit2.UserContentManager())
         self.bridge, self.seen = bridge, None
@@ -113,7 +121,7 @@ class Page(WebKit2.WebView):
         self.connect("web-process-terminated", lambda *_: self.reload())
         self.set_background_color(Gdk.RGBA(0, 0, 0, 1))
         self.load_uri((UI / "index.html").as_uri())
-        GLib.timeout_add(1500, self.watch)
+        GLib.timeout_add(self.CHECK_EVERY, self.watch)
 
     def on_policy(self, _view, decision, kind):
         """Only Omnia's own page ever loads here."""

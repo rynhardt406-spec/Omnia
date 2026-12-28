@@ -182,6 +182,29 @@ class Files(unittest.TestCase):
             self.assertEqual(sorted(t.render().split()), sorted(raw.split()), raw)
             self.assertEqual(Line(t.render()).render(), t.render(), raw)
 
+    def test_random_use_can_all_be_undone(self):
+        rnd, start = random.Random(2), {"A.md": "# A\r\n- [ ] one 📅 2026-12-29\r\n  - [ ] two\r\n\r\ntext", "B.md": "- [x] three ✅ 2026-12-01\n* [ ] four #t ⏫\n"}
+        for _ in range(30):
+            for n, t in start.items():
+                self.put(t, n)
+            (self.dir / "Tasks.md").unlink(missing_ok=True)
+            self.s.undo_stack, done = [], 0
+            for i in range(20):
+                tasks, op = self.s.state()["tasks"], rnd.choice(["add", "toggle", "edit", "delete"])
+                if op == "add" or not tasks:
+                    self.s.add(f"new {i}", rnd.choice([None, "2027-01-01"]), rnd.random() < .5)
+                else:
+                    t = rnd.choice(tasks)
+                    ref = t["file"], t["line"], t["raw"]
+                    if op == "edit":
+                        self.s.edit(*ref, f"edit {i}", rnd.choice(["", "fri", "5 jan"]), rnd.random() < .5)
+                    else:
+                        getattr(self.s, op)(*ref)
+            done = len(self.s.undo_stack)
+            for _ in range(done):
+                self.s.undo()
+            self.assertEqual({n: self.get(n) for n in start}, start)
+
     def test_stays_in_folder(self):
         for bad in ["../x.md", "/etc/passwd", "a.txt"]:
             self.assertRaises(TaskError, self.s.toggle, bad, 0, "- [ ] A")

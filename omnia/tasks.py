@@ -17,7 +17,7 @@ from pathlib import Path
 NEW_TASKS = "Tasks.md"
 
 LINE = re.compile(r"^(?P<head>[\s>]*(?:[-*+]|\d+[.)]) +\[)(?P<mark>.)(?P<close>\] +)(?P<body>.*?)(?P<end>\s*)$")
-FENCE = re.compile(r"^[\s>]*(`{3,}|~{3,})")
+FENCE = re.compile(r"^[\s>]*(`{3,}|~{3,})(.*)$")
 BLOCK_ID = re.compile(r"\s+\^[A-Za-z0-9-]+$")
 VS = "\ufe0f?"
 DATE = r"\s*(\d{4}-\d{2}-\d{2})"
@@ -86,7 +86,7 @@ class Line:
 
     def render(self):
         return (self.head + self.mark + self.close
-                + " ".join([self.text, *(f[2] for f in self.fields)]) + self.block + self.end)
+                + " ".join(filter(None, [self.text, *(f[2] for f in self.fields)])) + self.block + self.end)
 
 
 def valid_date(s):
@@ -100,13 +100,12 @@ def parse_note(text, file):
     out, fence = [], None
     for i, raw in enumerate(text.split("\n")):
         f = FENCE.match(raw)
-        if f:
-            if fence is None:
-                fence = f[1]
-            elif f[1][0] == fence[0] and len(f[1]) >= len(fence):
-                fence = None
+        if f and fence is None and not (f[1][0] == "`" and "`" in f[2]):
+            fence = f[1]
             continue
         if fence:
+            if f and f[1][0] == fence[0] and len(f[1]) >= len(fence) and not f[2].strip():
+                fence = None
             continue
         try:
             t = Line(raw)
@@ -134,7 +133,7 @@ _month = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|
           r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
 _num = r"\d{1,2}(?:st|nd|rd|th)?"
 WHEN = (rf"(?:today|tomorrow|tmr|next week|(?:next )?{_day}|in \d{{1,3}} (?:days?|weeks?)|"
-        rf"{_num} {_month}(?: \d{{4}})?|{_month} {_num}(?: \d{{4}})?|\d{{4}}-\d{{2}}-\d{{2}})")
+        rf"(?:{_day},? )?(?:{_num} {_month}|{_month} {_num})(?: \d{{4}})?|\d{{4}}-\d{{2}}-\d{{2}})")
 TAIL = re.compile(rf"\s+(?:(?:on|by|due) )?({WHEN})$", re.I)
 
 
@@ -154,8 +153,9 @@ def parse_date(s, today):
     if s.startswith("in "):
         _, n, unit = s.split()
         return today + dt.timedelta(int(n) * (7 if unit.startswith("w") else 1))
-    m = re.search(rf"\b{_month}\b", s)
-    if m and re.search(r"\d", s):
+    if re.search(r"\d", s):  # a weekday in front ("Tue 29 Dec") is only decoration
+        s = re.sub(rf"^{_day},? ", "", s)
+        m = re.search(_month, s)
         month = MONTHS.index(m[0][:3]) + 1
         nums = [int(n) for n in re.findall(r"\d+", s)]
         day, year = nums[0], nums[1] if len(nums) > 1 else None
@@ -240,6 +240,8 @@ class Store:
         try:
             if (self.read(path) if path.exists() else None) != before:
                 raise TaskError("That note was just changed in Obsidian. Try again.")
+            if path.exists() and not os.access(path, os.W_OK):
+                raise TaskError(f"{path.name} is read-only, so nothing was saved.")
             fd, tmp = tempfile.mkstemp(prefix=".omnia-", dir=path.parent)
             try:
                 with os.fdopen(fd, "wb") as f:
@@ -303,10 +305,15 @@ class Store:
         if t.get("repeat"):
             raise TaskError("This task repeats. Tick it in Obsidian so the next one is made.")
         done = t.mark in "xX"
-        today = self.today().isoformat()
-        t.mark = " " if done else "x"
-        t.set("done", None if done else today, f"✅ {today}")
-        lines[i] = t.render()
+        # Change only the mark and the ✅ date; the rest stays as it was typed.
+        rest = raw[len(t.head) + 1:]
+        for name, _, written in t.fields:
+            if name == "done":
+                rest = re.sub(r"\s*" + re.escape(written), "", rest, count=1)
+        if not done:
+            tail = len(rest) - len(t.block + t.end)
+            rest = f"{rest[:tail]} ✅ {self.today().isoformat()}{rest[tail:]}"
+        lines[i] = t.head + (" " if done else "x") + rest
         label = f"{'Reopened' if done else 'Done'}: “{t.text}”"
         self.write(path, text, "\n".join(lines), label)
         return label
@@ -354,11 +361,15 @@ class Store:
     def undo(self):
         if not self.undo_stack:
             raise TaskError("Nothing to undo.")
-        path, before, after, label = self.undo_stack.pop()
-        now = self.read(path) if path.exists() else None
+        path, before, after, label = self.undo_stack[-1]
+        try:
+            now = self.read(path) if path.exists() else None
+        except (OSError, UnicodeDecodeError):
+            now = None
         if now != after:
             self.undo_stack = [u for u in self.undo_stack if u[0] != path]
             raise TaskError(f"{path.name} has changed since, so that cannot be undone here.")
         # A note Omnia made itself is emptied, never deleted.
         self.write(path, after, "# Tasks\n" if before is None else before, None)
+        self.undo_stack.pop()
         return f"Undone: {label[0].lower() + label[1:]}"
