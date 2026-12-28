@@ -154,3 +154,71 @@ main>.om-grid:last-child{flex:1;border-bottom:0}
 @media(max-width:1080px){.keys{display:none}}
 @media(max-width:940px){main>.om-grid,main>.om-grid:last-child{grid-template-columns:minmax(0,1fr);flex:none}#clock{display:none!important}}
 @media(max-width:700px){.shell{grid-template-columns:72px minmax(0,1fr)}.side span{display:none}}
+
+/* ---------- calendar */
+.bar{position:sticky;top:0;z-index:3;flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;background:var(--surface);border-bottom:1px solid var(--rule)}
+.bar h2{margin-right:auto;font:600 18px/28px var(--font-mono)}
+.seg{display:flex}
+.seg .om-btn+.om-btn{margin-left:-1px}
+.seg .om-btn:focus-visible{position:relative}
+.bar [aria-pressed=true],.google [aria-pressed=true]{background:var(--select);border-color:var(--done)}
+.google{flex:none;display:grid;gap:8px;padding:12px;background:var(--ground);border-bottom:1px solid var(--rule)}
+.pickcal{display:flex;gap:12px;align-items:center;min-height:28px}
+.pickcal input{appearance:none;flex:none;width:14px;height:14px;margin:0;border:1px solid var(--control);border-radius:var(--radius-key)}
+.pickcal input:checked{background:var(--done);border-color:var(--done);box-shadow:inset 0 0 0 2px var(--ground)}
+.plus{margin-left:auto;border:0;background:none;color:var(--ink);font:inherit;padding:0 4px;cursor:pointer;text-decoration:underline;text-decoration-color:var(--amber);text-underline-offset:3px}
+
+.dow,.month{flex:none;display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.dow span{padding:4px 6px;color:var(--muted);font-size:13px}
+.month{gap:1px;background:var(--rule);border-block:1px solid var(--rule)}
+main.cal>.om-grid{border-top:0}
+.cell{min-width:0;overflow:hidden;padding:4px 0 0;background:var(--surface);cursor:pointer}
+.cell>b{display:block;padding:0 6px;font-weight:500}
+.cell.out{background:var(--ground)}
+.cell.out>b{color:var(--muted);font-weight:400}
+.cell:hover{background:var(--raised)}
+.cell.today>b{color:var(--amber);font-weight:600}
+.cell.today{box-shadow:inset 0 2px 0 var(--amber-fill)}
+.cell[aria-selected=true]{background:var(--select)}
+.cell[aria-selected=true]>b,.cell[aria-selected=true] .more{color:var(--ink)}
+.chip{padding:0 6px;font-size:13px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.airy .chip{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:break-word}
+.chip:hover{text-decoration:underline;text-decoration-color:var(--amber);text-underline-offset:3px}
+.chip time{color:var(--amber)}
+.chip.allday{background:var(--raised)}
+.cell[aria-selected=true] :is(.chip.allday,.chip time){background:none;color:var(--ink)}
+.chip i{display:inline-block;width:10px;height:10px;margin-right:6px;border:1px solid var(--control);border-radius:var(--radius-key);vertical-align:-1px}
+.chip.done{color:var(--muted);text-decoration:line-through}
+.chip.done i{background:var(--done);border-color:var(--done)}
+.chip.old i{border-color:var(--late)}
+.more{display:block;padding:0 6px;color:var(--muted);font-size:13px;line-height:20px}
+
+main.cal .om-task .when{flex:none;width:96px;color:var(--amber);white-space:nowrap}
+main.cal :is(.items,[data-day]) .om-task input{margin-left:82px}
+.times{display:grid;grid-template-columns:minmax(0,1fr) 88px 88px;gap:12px}
+.again{display:grid;gap:12px}
+.astask .ev{display:none}
+
+.earlier{flex:none;min-height:36px;border:0;background:none;color:var(--muted);font:inherit;cursor:pointer}
+.earlier:hover{color:var(--ink)}
+.om .newmonth{flex:none;padding:4px 12px;background:var(--raised);font:500 14px/20px var(--font-mono)}
+.day{flex:none;display:grid;grid-template-columns:128px minmax(0,1fr) 52px;border-bottom:1px solid var(--rule);min-height:36px}
+.date{display:flex;gap:8px;align-items:baseline;padding:8px 12px}
+.date>span:first-child{width:28px;color:var(--muted)}
+.date b{width:20px;text-align:right;font-weight:500}
+.date .now{color:var(--amber);font-size:13px}
+.day.today .date b{color:var(--amber);font-weight:600}
+.day.rest .date b{color:var(--muted)}
+.date.sel{background:var(--select)}
+.date.sel :is(b,span){color:var(--ink)!important}
+.items{min-width:0;border-left:1px solid var(--rule)}
+.items .om-row{padding-block:8px;min-height:36px}
+.items .om-row:last-child{border-bottom:0}
+/* the empty strip on the right belongs to the scroll bar */
+.day>.plus{margin:0;padding:8px 0;width:36px;align-self:start;color:var(--muted);text-decoration:none}
+.day>.plus:hover{color:var(--ink)}
+.drop,.drop>.items{background:var(--select)!important}
+.ghost{position:fixed;inset:0 auto auto 0;z-index:9;max-width:260px;padding:4px 12px;background:var(--amber-fill);color:var(--on-amber);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.dragging,.dragging *{cursor:grabbing!important}
+@media(max-width:700px){.day>.plus{width:28px}.day{grid-template-columns:76px minmax(0,1fr) 44px}.date{padding-inline:8px;gap:4px}.date .now{display:none}
+main.cal :is(.items,[data-day]) .om-task input{margin-left:0}.items .om-task:has(.when){flex-wrap:wrap;column-gap:12px;row-gap:0}.times{grid-template-columns:1fr 1fr}.times>:first-child{grid-column:1/-1}}

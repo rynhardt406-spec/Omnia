@@ -1,22 +1,12 @@
-"""Drives the real page in a hidden window, on a throwaway folder.
+"""The task page, driven in a hidden window on a throwaway folder.
 
     python3 tests/check_ui.py [width height] [folder for screenshots]
 """
-import datetime as dt
 import shutil
-import sys
-import tempfile
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parents[1]))
-sys.dont_write_bytecode = True
-from omnia import app
-from gi.repository import Gtk,GLib,WebKit2
-tmp=tempfile.TemporaryDirectory()
-D=Path(tmp.name)/'My Vault/Omnia'
-(D/'Projects').mkdir(parents=True);(D.parent/'.obsidian').mkdir()
-SHOTS=Path(sys.argv[3]) if len(sys.argv)>3 else None
-d=lambda n:(dt.date.today()+dt.timedelta(n)).isoformat()
+from ui import D, chk, day as d, drive, opened
+
+(D / "Projects").mkdir()
 (D/'Tasks.md').write_text(f'''# Tasks
 
 - [ ] Call the dentist 📅 {d(-2)}
@@ -29,29 +19,7 @@ d=lambda n:(dt.date.today()+dt.timedelta(n)).isoformat()
 - [x] Old one ✅ {d(-3)}
 ''')
 (D/'Projects/House move.md').write_text(f'- [ ] Book a van 📅 {d(30)}\n- [ ] Pack a very long list of things that will certainly need to wrap onto a second line\n')
-W,H=(int(sys.argv[1]),int(sys.argv[2])) if len(sys.argv)>2 else (1200,800)
-cfg=dict(app.DEFAULTS);app.save_config=lambda c:None
-st=app.Store(D);opened=[]
-br=app.Bridge(st,cfg);br.obsidian=opened.append
-app.Page.CHECK_EVERY=200
-win=Gtk.OffscreenWindow();win.set_default_size(W,H);page=app.Page(br);page.set_size_request(W,H);win.add(page);win.show_all()
-page.get_settings().set_enable_write_console_messages_to_stdout(True)
 T=lambda:(D/'Tasks.md').read_text()
-def js(code,cb):
-    def fin(v,r):
-        try:x=v.evaluate_javascript_finish(r).to_string()
-        except Exception as e:x='ERR '+str(e)
-        cb(x)
-    page.evaluate_javascript(code,-1,None,None,None,fin)
-def shot(name,cb):
-    if not SHOTS: return cb()
-    def fin(v,r): v.get_snapshot_finish(r).write_to_png(str(SHOTS/(name+'.png')));cb()
-    page.get_snapshot(WebKit2.SnapshotRegion.VISIBLE,WebKit2.SnapshotOptions.NONE,None,fin)
-R="const R=t=>[...document.querySelectorAll('.om-task')].find(r=>r.textContent.includes(t));const K=(e,k)=>e.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true,cancelable:true}));"
-def run(s): return '(()=>{'+R+s+'})()'
-fails=[];finished=[]
-def chk(n,ok):
-    print('ok  ' if ok else 'FAIL',n);ok or fails.append(n)
 cols="return [...document.querySelectorAll('.om-panel')].map(p=>p.querySelectorAll('.om-task').length).join()"
 steps=[
  (cols,lambda r:chk('columns '+r,r=='3,2,8,1')),
@@ -133,13 +101,4 @@ steps=[
  (lambda:shutil.move(D.parent/'Gone',D),'WAIT'),
  (cols,lambda r:chk('recovers '+r,r.count(',')==3)),
 ]
-def go(i=0):
-    if i==len(steps): finished.append(1);print('FAILED' if fails else 'ALL OK',fails or '');Gtk.main_quit();return False
-    a,b=steps[i];nxt=lambda ms=250:GLib.timeout_add(ms,go,i+1)
-    if a=='SHOT': shot(f'{b}-{W}',lambda:nxt(50))
-    elif callable(a): a();nxt(700)
-    else: js(run(a),lambda r:((b(r) if b else (print('  js',r) if r.startswith('ERR') else None)),nxt()))
-    return False
-GLib.timeout_add(1500,go);GLib.timeout_add_seconds(58,lambda:(print('TIMEOUT'),Gtk.main_quit()))
-Gtk.main()
-sys.exit(bool(fails) or not finished)
+drive(steps)

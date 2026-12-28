@@ -8,8 +8,8 @@
 </head>
 <body class="om">
 <div class="om-cmd">
-  <b>TASK</b>
-  <input id="cmd" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="menu" aria-label="Add a task" placeholder="Write a task, then a day: Call Sam fri">
+  <b id="code">TASK</b>
+  <input id="cmd" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="menu">
   <span id="clock"></span>
   <button class="om-go" id="go">GO</button>
   <ul class="om-menu" id="menu" role="listbox" aria-label="What will be added" hidden></ul>
@@ -22,8 +22,9 @@
   <span id="vault"></span>
   <span id="msg" role="status"></span>
   <button id="undo" hidden>Undo</button>
-  <span class="om-r"><span class="keys"><span class="om-key">/</span> add &nbsp;<span class="om-key">Space</span> tick &nbsp;<span class="om-key">Enter</span> edit &nbsp;<span class="om-key">Del</span> delete &nbsp;</span><button id="theme"></button></span>
+  <span class="om-r"><span class="keys" id="keys"></span><button id="theme"></button></span>
 </div>
 <script src="app.js"></script>
+<script src="calendar.js"></script>
 </body>
 </html>

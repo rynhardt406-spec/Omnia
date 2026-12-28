@@ -19,7 +19,7 @@ cat > "$entry" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Omnia
-Comment=Tasks kept in your Obsidian vault
+Comment=Tasks and calendar kept in your Obsidian vault
 Exec="$here/omnia.sh"
 Icon=omnia
 Terminal=false

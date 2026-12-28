@@ -1,7 +1,7 @@
 # Omnia
 All in one productivity software.
 
-A Linux desktop app that keeps everything as plain notes in an Obsidian vault. The task page works; the other pages in the sidebar are not built yet.
+A Linux desktop app that keeps everything as plain notes in an Obsidian vault. The task and calendar pages work; the other pages in the sidebar are not built yet.
 
 ## Start
 
@@ -29,17 +29,45 @@ Omnia shows every checkbox line in every note under `~/Documents/Obsidian Vault/
 
 The folder is set in `~/.config/omnia/config.json`.
 
+## Calendar
+
+Events are lines in `Calendar.md`, in the same folder, and can be written there by hand:
+
+```
+- 2026-12-29 09:00-10:00 Dentist
+- 2026-12-31 Year end party
+- 2027-01-04 to 2027-01-08 Cape Town
+- 2026-12-28 10:30-11:20 Lecture 🔁 every week on Monday, Wednesday until 2027-06-04 except 2027-01-04
+```
+
+- **Month** is the usual grid, with the chosen day and the tasks that have no day under it. **Days** is one row per day and goes on for as long as you scroll.
+- Tasks with a day show up on that day, and can be ticked, edited and moved there.
+- Type at the top: `Dentist tue 9:00-10:00`, `Gym 17h00`, `Cape Town 4 jan to 8 jan`, `Lecture 10:30-11:20 every mon and wed`. Without a day it lands on the chosen one. The list under it also offers a task instead.
+- Or double click a day (or press `Enter` on it) for a form. Drag anything to another day.
+- `Del` on a repeating event skips that one day.
+
+### Google Calendar
+
+Press **Link Google Calendar** and sign in once in the system's Online Accounts window. Google's events then show between your own, and can be added, changed and deleted from Omnia. Events stay where they were made: in Obsidian or in Google. **Google** at the top chooses which calendars show and where new events go. Events with guests, and the days and times of Google's repeating events, can only be changed in Google Calendar.
+
+Omnia uses the calendar service of the desktop for this and never sees the password. It comes with Linux Mint; if not: `sudo apt install gir1.2-ecal-2.0 evolution-data-server gnome-online-accounts-gtk`.
+
 ## Code
 
 | File | What it does |
 |---|---|
 | `omnia/tasks.py` | Reads and changes task lines in the notes |
+| `omnia/events.py` | Events in `Calendar.md`, repeats, and typed days and times |
+| `omnia/google.py` | Google Calendar, through the desktop's calendar service |
 | `omnia/app.py` | The window, and what the page may ask for |
-| `omnia/ui/` | The page |
+| `omnia/ui/` | The pages |
 
 Tests, which only use throwaway folders:
 
 ```
-python3 tests/test_tasks.py   # reading and changing notes
-python3 tests/check_ui.py     # the page itself, in a hidden window
+python3 tests/test_tasks.py       # reading and changing tasks
+python3 tests/test_events.py      # events, repeats, typed days and times
+python3 tests/check_ui.py         # the task page, in a hidden window
+python3 tests/check_calendar.py   # the calendar page, in a hidden window
+python3 tests/check_google.py     # the Google part, against a private pretend account
 ```
