@@ -23,11 +23,11 @@ write.oninput = e => {
 };
 // WebKit takes back all typing at once on Ctrl+Z. A nudge of the caret ends a step,
 // so it goes a word, or a pause, at a time.
-function undoStop() {
-  const at = write.selectionStart;
-  if (at !== write.selectionEnd || !at || document.activeElement !== write) return;
-  write.setSelectionRange(at - 1, at - 1);
-  write.setSelectionRange(at, at);
+function undoStop(box = write) {
+  const at = box.selectionStart;
+  if (at !== box.selectionEnd || !at || document.activeElement !== box) return;
+  box.setSelectionRange(at - 1, at - 1);
+  box.setSelectionRange(at, at);
 }
 const later = ms => { clearTimeout(L.timer); L.timer = setTimeout(save, ms); };
 // One save at a time: each starts from the text the one before it left.
@@ -55,18 +55,18 @@ async function flush() {
   return true;
 }
 // Show text from the note without moving the caret off its words.
-function put(text) {
-  const old = write.value;
-  L.base = text;
+function put(text) { L.base = text; swap(write, text); }
+function swap(box, text) {
+  const old = box.value;
   if (text === old) return;
   let a = 0, b = 0;
   while (a < old.length && old[a] === text[a]) a++;
   while (b < Math.min(old.length, text.length) - a && old.at(-1 - b) === text.at(-1 - b)) b++;
   const place = n => n <= a ? n : n >= old.length - b ? n + text.length - old.length : a;
-  const from = place(write.selectionStart), to = place(write.selectionEnd), top = write.scrollTop;
-  write.value = text;
-  write.setSelectionRange(from, to);
-  write.scrollTop = top;
+  const from = place(box.selectionStart), to = place(box.selectionEnd), top = box.scrollTop;
+  box.value = text;
+  box.setSelectionRange(from, to);
+  box.scrollTop = top;
 }
 
 // ---------- opening a day

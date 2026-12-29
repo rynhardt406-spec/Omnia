@@ -16,6 +16,8 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2  # noqa: E402
 
+from .bible import Bible, guess  # noqa: E402
+from .canon import PROTESTANT, SECTIONS  # noqa: E402
 from .events import Calendar, Event, parse_event, squash  # noqa: E402
 from .journal import Journal, parse_past  # noqa: E402
 from .tasks import Store, TaskError, parse_date, parse_entry  # noqa: E402
@@ -24,7 +26,8 @@ APP_ID = "io.github.omnia.Omnia"
 UI = Path(__file__).parent / "ui"
 CONFIG = Path(os.environ.get("OMNIA_CONFIG") or Path(GLib.get_user_config_dir(), "omnia", "config.json"))
 DEFAULTS = {"folder": "~/Documents/Obsidian Vault/Omnia", "theme": "night", "width": 1200, "height": 800,
-            "view": "month", "google": False, "hidden": [], "add_to": "note"}
+            "view": "month", "google": False, "hidden": [], "add_to": "note",
+            "bible_at": "John 1", "bible": "", "beside": ""}
 
 
 def load_config():
@@ -58,8 +61,8 @@ def vault_of(folder):
 class Job:
     """Slow work: run() in the other thread, then done(result) or failed(error) back here."""
 
-    def __init__(self, run, done=lambda r: r, failed=lambda e: None):
-        self.run, self.done, self.failed = run, done, failed
+    def __init__(self, run, done=lambda r: r, failed=lambda e: None, lane="google"):
+        self.run, self.done, self.failed, self.lane = run, done, failed, lane
 
 
 class Bridge:
@@ -69,11 +72,12 @@ class Bridge:
         self.store, self.config, self._google = store, config, google
         self.cal = Calendar(store)
         self.log = Journal(store)
+        self.word = Bible(store)
 
     def state(self):
         v = vault_of(self.store.folder)
         return {**self.store.state(), "folder": str(self.store.folder), "vault": v.name if v else None,
-                "wrote": self.log.has(self.store.today().isoformat()),
+                "wrote": self.log.has(self.store.today().isoformat()), "word": self._word(),
                 **{k: self.config[k] for k in ("theme", "view", "google", "hidden", "add_to")}}
 
     def preview(self, text):
@@ -134,6 +138,110 @@ class Bridge:
         """The day some typed words name, if any, and the entries that have them."""
         d = parse_past(text, self.store.today())
         return {"day": d.isoformat() if d else None, "found": self.log.find(text) if len(text) > 1 else []}
+
+    # ---------- Bible
+    def _word(self):
+        """What the sidebar says: what is left of today's reading, or the open chapter."""
+        plan = self.word.progress()["plan"]
+        if not plan or plan["over"] or not plan["today"]:
+            return self.config["bible_at"]
+        left = sum(not x["done"] for x in plan["today"])
+        return f"{left} to read" if left else "read today"
+
+    def bible(self):
+        """What the page needs once: the books, the versions there are, and where reading stopped."""
+        have, place = self.word.versions(), self.word.place(self.config["bible_at"]) or self.word.place("John 1")
+        version = self.config["bible"] if self.config["bible"] in have else have[0] if have else ""
+        return {"books": [{"name": b.name, "short": b.singular, "counts": b.counts} for b in PROTESTANT], "sections": SECTIONS,
+                "versions": have, "version": version, "beside": self.config["beside"] if self.config["beside"] in have else "", "at": place}
+
+    def chapter(self, b, c, version, beside):
+        out = self.word.chapter(b, c, [v for v in (version, beside) if v])
+        now = {"bible_at": self.word.place(f"{PROTESTANT[b].singular} {c}")["ref"], "bible": version, "beside": beside}
+        if any(self.config[k] != v for k, v in now.items()):
+            self.config.update(now)
+            save_config(self.config)
+        return out
+
+    def highlight(self, b, c, a, z, color, phrase, nth, version):
+        return self.word.highlight(b, c, a, z, color, phrase, nth, version)
+
+    def save_verse_note(self, b, c, a, z, base, text):
+        return self.word.save_note(b, c, a, z, base, text)
+
+    def my_verses(self, version):
+        return self.word.mine(version)
+
+    def look_up(self, text, version):
+        """The place some typed words name, if any, and the verses that have them."""
+        return Job(lambda: {"place": self.word.place(text), **self.word.find(text, version)}, lane="bible")
+
+    def crossrefs(self, b, c, v, version):
+        return self.word.crossrefs(b, c, v, version)
+
+    def mentions(self, b, c):
+        v = vault_of(self.store.folder.resolve())
+        return Job(lambda: self.word.mentions(v, b, c) if v else [], lane="bible")
+
+    def progress(self):
+        return self.word.progress()
+
+    def mark_read(self, b, c, on):
+        return self.word.mark_read(b, c, on)
+
+    def start_plan(self, name, until):
+        return self.word.start_plan(name, until)
+
+    def stop_plan(self):
+        return self.word.stop_plan()
+
+    def memory(self):
+        return self.word.memory()
+
+    def memorise(self, b, c, a, z, version):
+        return self.word.memorise(b, c, a, z, version)
+
+    def review(self, raw, knew):
+        return self.word.review(raw, knew)
+
+    def forget(self, raw):
+        return self.word.forget(raw)
+
+    def pick_bible(self):
+        """Ask for an EPUB. Its name is guessed from the title inside."""
+        path = self.choose_epub()
+        if not path:
+            return None
+
+        def look():
+            from .epub import EpubError, open_epub
+            try:
+                name = open_epub(path)[0]
+            except EpubError as e:
+                raise TaskError(str(e))
+            return {"path": path, "file": Path(path).name, "title": name, "name": guess(name) or guess(Path(path).stem)}
+        return Job(look, lane="bible")
+
+    def add_bible(self, path, name):
+        return Job(lambda: self.word.add(path, name), lane="bible")
+
+    def copy(self, text):
+        board = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        board.set_text(text, -1)
+        board.store()
+
+    def choose_epub(self):
+        app = Gio.Application.get_default()
+        d = Gtk.FileChooserNative.new("Choose a Bible (EPUB)", app and app.get_active_window(), Gtk.FileChooserAction.OPEN, "Choose", "Cancel")
+        f = Gtk.FileFilter()
+        f.set_name("EPUB books")
+        f.add_mime_type("application/epub+zip")
+        for end in ("epub", "EPUB", "Epub"):
+            f.add_pattern("*." + end)
+        d.add_filter(f)
+        path = d.get_filename() if d.run() == Gtk.ResponseType.ACCEPT else None
+        d.destroy()
+        return path
 
     # ---------- calendar
     def events(self, lo, hi):
@@ -268,7 +376,7 @@ class Bridge:
             raise TaskError("Obsidian could not be opened.")
 
 
-ALLOWED = {n for n in vars(Bridge) if not n.startswith("_")} - {"vault", "obsidian"}
+ALLOWED = {n for n in vars(Bridge) if not n.startswith("_")} - {"vault", "obsidian", "choose_epub"}
 
 
 class Page(WebKit2.WebView):
@@ -277,8 +385,8 @@ class Page(WebKit2.WebView):
     def __init__(self, bridge):
         super().__init__(user_content_manager=WebKit2.UserContentManager())
         self.bridge, self.seen = bridge, None
-        self.worker = ThreadPoolExecutor(1, "google")
-        self.unsaved = False  # the last journal save failed
+        self.lanes = {n: ThreadPoolExecutor(1, n) for n in ("google", "bible")}  # so neither waits for the other
+        self.unsaved = False  # the last save of a journal entry or a verse note failed
         m = self.get_user_content_manager()
         m.connect("script-message-received::omnia", self.on_message)
         m.register_script_message_handler("omnia")
@@ -308,7 +416,7 @@ class Page(WebKit2.WebView):
             if msg["do"] not in ALLOWED:
                 raise TaskError("Unknown request.")
             return getattr(self.bridge, msg["do"])(*msg["args"])
-        self.answer(msg["id"], work, msg["do"] == "save_entry")
+        self.answer(msg["id"], work, msg["do"] in ("save_entry", "save_verse_note"))
 
     def answer(self, id, work, saving=False):
         out = {"id": id}
@@ -317,7 +425,7 @@ class Page(WebKit2.WebView):
         try:
             r = work()
             if isinstance(r, Job):
-                self.worker.submit(r.run).add_done_callback(lambda f: GLib.idle_add(self.finish, id, r, f))
+                self.lanes[r.lane].submit(r.run).add_done_callback(lambda f: GLib.idle_add(self.finish, id, r, f))
                 return
             out["ok"] = r
             if saving:

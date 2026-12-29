@@ -1,7 +1,7 @@
 # Omnia
 All in one productivity software.
 
-A Linux desktop app that keeps everything as plain notes in an Obsidian vault. The task, calendar and journal pages work; the other pages in the sidebar are not built yet.
+A Linux desktop app that keeps everything as plain notes in an Obsidian vault. The task, calendar, journal and Bible pages work; the other pages in the sidebar are not built yet.
 
 ## Start
 
@@ -62,6 +62,24 @@ One note per day, `Journal/2026-12-28.md` in the same folder, with exactly what 
 - An entry can be open in Obsidian too. If both change at the same moment, both changes are kept.
 - A checkbox line in an entry (`- [ ] Call Sam`) is a task like any other.
 
+## Bible
+
+**WORD** reads any Bible you have as an EPUB without copy protection. Press `+` and choose the file. A public-domain King James is in `data/`; the NIV and NKJV have to come from a copy you own. Every chapter becomes a note:
+
+```
+Bible/KJV/New Testament/6 Gospels and Acts/43 John/John 3 KJV.md   the text
+Bible/Notes/43 John/John 3 notes.md                                your highlights and notes
+Bible/Reading.md, Bible/Memorise.md                                reading plan, verses to learn
+```
+
+- Type at the top to open a place (`jn 3:16`) or find words (`"god so loved"` for words that stand together).
+- Click a verse, `Shift`+click a run of them, or drag over some words. Then colour it (`1`-`5`, `0` for none), write a note (`N`), learn it, or copy it.
+- **Compare** puts two versions side by side. A colour on whole verses shows in every version, a colour on some words only in the one it was made in.
+- **Links** has related verses and the notes in your vault that name the chapter. **Saved** lists all highlights and notes. **Plan** spreads your reading up to a day. **Learn** brings verses back less and less often.
+- To remove a version, delete its folder. Your notes are kept apart from it.
+
+Related verses are from [openbible.info](https://www.openbible.info/labs/cross-references/) (CC BY).
+
 ## Code
 
 | File | What it does |
@@ -69,6 +87,8 @@ One note per day, `Journal/2026-12-28.md` in the same folder, with exactly what 
 | `omnia/tasks.py` | Reads and changes task lines in the notes |
 | `omnia/events.py` | Events in `Calendar.md`, repeats, and typed days and times |
 | `omnia/journal.py` | The journal notes, and merging changes made in two places |
+| `omnia/bible.py` | Bible text, highlights, notes, search, reading plan |
+| `omnia/epub.py`, `omnia/canon.py` | Finding the verses in an EPUB; book names and verse counts |
 | `omnia/google.py` | Google Calendar, through the desktop's calendar service |
 | `omnia/app.py` | The window, and what the page may ask for |
 | `omnia/ui/` | The pages. Each adds itself to `PAGES`, described at the top of `app.js` |
@@ -79,6 +99,9 @@ Tests, which only use throwaway folders:
 python3 tests/test_tasks.py       # reading and changing tasks
 python3 tests/test_events.py      # events, repeats, typed days and times
 python3 tests/test_journal.py     # journal notes and merging
+python3 tests/test_bible.py       # Bible text, highlights, notes, plan
+python3 tests/test_epub.py        # EPUBs laid out in different ways
+python3 tests/check_word.py       # the Bible page, in a hidden window
 python3 tests/check_ui.py         # the task page, in a hidden window
 python3 tests/check_calendar.py   # the calendar page, in a hidden window
 python3 tests/check_journal.py    # the journal page, in a hidden window

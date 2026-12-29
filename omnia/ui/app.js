@@ -17,7 +17,7 @@ window.omnia = {
   changed: () => refresh(),
   woke: () => { freshen(); PAGES[page].load?.(); },
   closing: () => PAGES[page].closing?.(),
-  stuck: () => say("Your journal entry is not saved. Copy it first, or close again to leave it.", true),
+  stuck: () => say("What you wrote is not saved. Copy it first, or close again to leave it.", true),
 };
 
 // Each page puts itself in here. It has:
