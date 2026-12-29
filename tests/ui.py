@@ -1,7 +1,8 @@
 """Opens the real page in a hidden window, on a throwaway folder, and walks it through steps.
 
 A step is ("js to run", None or what to do with its result), ("SHOT", name),
-or (a Python function, "WAIT") for something that happens outside the page.
+("UNTIL", "js that becomes true"), or (a Python function, "WAIT") for something
+that happens outside the page.
 """
 import datetime as dt
 import sys
@@ -86,6 +87,8 @@ def drive(steps, google=None, limit=58, **config):
             return False
         if a == "SHOT":
             shot(b, after)
+        elif a == "UNTIL":
+            js(f"return String(!!({b}))", lambda r: after() if r == "true" else GLib.timeout_add(100, go, i))
         elif callable(a):
             a()
             after(300)

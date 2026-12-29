@@ -1,7 +1,7 @@
 # Omnia
 All in one productivity software.
 
-A Linux desktop app that keeps everything as plain notes in an Obsidian vault. The task and calendar pages work; the other pages in the sidebar are not built yet.
+A Linux desktop app that keeps everything as plain notes in an Obsidian vault. The task, calendar and journal pages work; the other pages in the sidebar are not built yet.
 
 ## Start
 
@@ -52,22 +52,36 @@ Press **Link Google Calendar** and sign in once in the system's Online Accounts 
 
 Omnia uses the calendar service of the desktop for this and never sees the password. It comes with Linux Mint; if not: `sudo apt install gir1.2-ecal-2.0 evolution-data-server gnome-online-accounts-gtk`.
 
+## Journal
+
+One note per day, `Journal/2026-12-28.md` in the same folder, with exactly what you wrote and nothing else.
+
+- **LOG** opens today's entry, ready to write. It saves by itself while you type, and when you close the window.
+- Earlier entries are listed next to it. `‹` `›`, or the arrow keys after `Esc`, go a day at a time. Any past day can still be written.
+- Type at the top to add a line to today, to open a day (`yesterday`, `24 dec`), or to find a word in all entries.
+- An entry can be open in Obsidian too. If both change at the same moment, both changes are kept.
+- A checkbox line in an entry (`- [ ] Call Sam`) is a task like any other.
+
 ## Code
 
 | File | What it does |
 |---|---|
 | `omnia/tasks.py` | Reads and changes task lines in the notes |
 | `omnia/events.py` | Events in `Calendar.md`, repeats, and typed days and times |
+| `omnia/journal.py` | The journal notes, and merging changes made in two places |
 | `omnia/google.py` | Google Calendar, through the desktop's calendar service |
 | `omnia/app.py` | The window, and what the page may ask for |
-| `omnia/ui/` | The pages |
+| `omnia/ui/` | The pages. Each adds itself to `PAGES`, described at the top of `app.js` |
 
 Tests, which only use throwaway folders:
 
 ```
 python3 tests/test_tasks.py       # reading and changing tasks
 python3 tests/test_events.py      # events, repeats, typed days and times
+python3 tests/test_journal.py     # journal notes and merging
 python3 tests/check_ui.py         # the task page, in a hidden window
 python3 tests/check_calendar.py   # the calendar page, in a hidden window
+python3 tests/check_journal.py    # the journal page, in a hidden window
+python3 tests/check_typing.py     # long random typing, with edits from outside
 python3 tests/check_google.py     # the Google part, against a private pretend account
 ```

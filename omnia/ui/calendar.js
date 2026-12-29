@@ -429,4 +429,10 @@ async function timed(typed) {
   return event.start ? [eventPick(event, target(), " as an event")] : [];
 }
 
-(async () => { await refresh(); C.view = S?.view || "month"; await refresh(); freshen(); })();
+PAGES.cal = {
+  hint: "Write an event: Dentist tue 9:00-10:00", label: "Add to the calendar",
+  keys: [["/", "add"], ["Arrows", "day"], ["Enter", "new"], ["PgDn", "month"], ["T", "today"]],
+  value: nextUp, draw: calendar, options: calOptions, key: calKey,
+  land: did => look(did.day, did.end),
+  enter() { look(C.sel); draw(); refresh(); pull(); },
+};

@@ -15,8 +15,20 @@ window.omnia = {
     "error" in r ? no(new Error(r.error)) : ok(r.ok);
   },
   changed: () => refresh(),
-  woke: () => freshen(),
+  woke: () => { freshen(); PAGES[page].load?.(); },
+  closing: () => PAGES[page].closing?.(),
+  stuck: () => say("Your journal entry is not saved. Copy it first, or close again to leave it.", true),
 };
+
+// Each page puts itself in here. It has:
+//   hint, label, keys   what the command line and the key list say
+//   value()             its words in the sidebar
+//   draw()              what goes in the page
+//   options(typed)      what the command line offers
+// and if it needs them: update() instead of a second draw, enter() and exit()
+// around being open, load() when the notes changed, land(did) after a change,
+// key(event) for its own keys.
+const PAGES = {};
 
 const el = (tag, props = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -47,6 +59,7 @@ async function refresh() {
     const s = await call("state");
     newDay(s.today);
     const span = spanOf(), ev = await call("events", ...span), text = JSON.stringify([s, ev, span]);
+    PAGES[page].load?.();
     if (text === shown) return;  // a redraw could swallow a click
     const unread = S && S.unread.join(", ");
     s.unread.push(...ev.bad);
@@ -82,7 +95,7 @@ async function act(name, ...args) {
 }
 // After a change: reload, and look at the day it ended up on.
 async function landed(did, google) {
-  if (did.day && page === "cal") look(did.day, did.end);
+  if (did.day) await PAGES[page].land?.(did);
   await refresh();
   if (google) await pull();
 }
@@ -222,24 +235,20 @@ function draw(focusRow = false) {
   document.documentElement.dataset.theme = S.theme;
   $("theme").textContent = S.theme === "night" ? "Day theme" : "Night theme";
   $("vault").textContent = S.vault ? "Vault: " + S.vault : "Folder: " + S.folder;
-  const g = sort(S.tasks), left = g.today.filter(t => !t.done).length, main = $("main"), top = main.scrollTop;
+  const main = $("main"), top = main.scrollTop, view = PAGES[page];
   const was = document.activeElement, hadRow = focusRow || was.classList.contains("om-task"), order = [...document.querySelectorAll("[data-key]")].map(e => e.dataset.key);
-  side(`${g.today.length - left} of ${g.today.length}`);
-  words4page();
+  side();
+  around();
   if (S.missing) {
+    main.className = "";
     main.replaceChildren(el("p", {class: "om-body om-late"}, `The folder ${S.folder} is missing. Put it back and Omnia will carry on.`));
     return;
   }
+  if (view.update && main.className === page) return view.update();
   const found = !editing || followEdit(), caret = editing?.form?.contains(was) && was.tagName === "INPUT" && [was.selectionStart, was.selectionEnd];
   const settle = page === "cal" && holdScroll();
   main.className = page;
-  main.replaceChildren(...(page === "cal" ? calendar() : [
-    el("div", {class: "om-grid"},
-      panel("Today", `${left} left`, g.today, "Nothing for today."),
-      panel("Next 7 days", g.week.length, g.week, "Nothing planned.")),
-    el("div", {class: "om-grid"},
-      panel("Tasks", g.all.length, g.all, "Every task you add shows up here."),
-      panel("Done", g.done.length, g.done.slice(0, 50), "Finished tasks move here the next day."))]));
+  main.replaceChildren(...view.draw());
   main.scrollTop = top;
   if (settle) settle();
   if (was.matches(".cell")) focusCell();
@@ -259,44 +268,63 @@ function draw(focusRow = false) {
   }
 }
 
-// ---------- sidebar: the pages that exist open, the rest wait
-const FN = [["DAY", "home"], ["TASK"], ["CAL", "calendar"], ["PLAN", "planning"], ["NOTE", "notes"], ["LOG", "journal"], ["WORD", "Bible"], ["PRAY", "prayer"], ["FOOD", "diet"], ["GYM", "training"], ["BOOK", "reading"], ["FILM", "films"], ["PICS", "photos"], ["HEAT", "habits"], ["WEEK", "review"], ["LINK", "links"]];
-const side = tasks => {
-  const now = {TASK: tasks, CAL: nextUp()};
-  $("side").replaceChildren(...FN.map(([c, d]) => c in now
-    ? el("button", {"aria-current": c.toLowerCase() === page && "page", onclick: () => go(c.toLowerCase())}, el("b", {}, c), el("span", {}, now[c]))
-    : el("button", {disabled: true, title: "Not built yet"}, el("b", {}, c), el("span", {}, d))));
+PAGES.task = {
+  hint: "Write a task, then a day: Call Sam fri", label: "Add a task",
+  keys: [["/", "add"], ["Space", "tick"], ["Enter", "edit"], ["Del", "delete"]],
+  value() {
+    const today = S.tasks.filter(t => t.done ? t.doneOn === S.today : t.due && t.due <= S.today);
+    return `${today.filter(t => t.done).length} of ${today.length}`;
+  },
+  draw() {
+    const g = sort(S.tasks);
+    return [
+      el("div", {class: "om-grid"},
+        panel("Today", `${g.today.filter(t => !t.done).length} left`, g.today, "Nothing for today."),
+        panel("Next 7 days", g.week.length, g.week, "Nothing planned.")),
+      el("div", {class: "om-grid"},
+        panel("Tasks", g.all.length, g.all, "Every task you add shows up here."),
+        panel("Done", g.done.length, g.done.slice(0, 50), "Finished tasks move here the next day."))];
+  },
+  async options(typed) {
+    const p = await call("preview", typed);
+    const task = (p, how = "") => ({code: "TASK", label: `Add “${p.text}”${how}`, note: [p.high && "important", p.due ? (p.due === S.today ? "today" : nice(p.due)) : "no date"].filter(Boolean).join(", "), args: ["add", p.text, p.due, p.high]});
+    return [task(p), ...(p.due || p.high ? [task({text: typed, due: null, high: false}, " exactly as typed")] : []), ...await timed(typed)];
+  },
 };
-function go(name) {
-  if (name === page || !leave()) return;
+
+// ---------- sidebar: the pages that exist open, the rest wait
+const FN = [["DAY", "home"], ["TASK", "tasks"], ["CAL", "calendar"], ["LOG", "journal"], ["WORD", "Bible"], ["PRAY", "prayer"], ["FOOD", "diet"], ["GYM", "training"], ["BOOK", "reading"], ["FILM", "films"], ["PICS", "photos"], ["HEAT", "habits"]];
+const side = () => $("side").replaceChildren(...FN.map(([code, words]) => {
+  const name = code.toLowerCase(), built = PAGES[name];
+  return el("button", built ? {"aria-current": name === page && "page", onclick: () => go(name)} : {disabled: true, title: "Not built yet"},
+    el("b", {}, code), el("span", {}, built ? built.value() : words));
+}));
+async function go(name) {
+  if (name === page) return PAGES[page].enter?.();
+  if (!leave() || PAGES[page].exit && !await PAGES[page].exit()) return;
   page = name;
   say("");
   $("main").scrollTop = 0;
-  if (page === "cal") look(C.sel);
   draw();
-  if (page === "cal") { refresh(); pull(); }
+  PAGES[page].enter?.();
 }
 // The parts around the page that say what it does.
-function words4page() {
-  const cal = page === "cal", keys = cal ? [["/", "add"], ["Arrows", "day"], ["Enter", "new"], ["PgDn", "month"], ["T", "today"]] : [["/", "add"], ["Space", "tick"], ["Enter", "edit"], ["Del", "delete"]];
-  $("code").textContent = cal ? "CAL" : "TASK";
-  $("cmd").placeholder = cal ? "Write an event: Dentist tue 9:00-10:00" : "Write a task, then a day: Call Sam fri";
-  $("cmd").ariaLabel = cal ? "Add to the calendar" : "Add a task";
-  $("keys").replaceChildren(...keys.flatMap(([k, v]) => [el("span", {class: "om-key"}, k), ` ${v} \u00a0`]));
+function around() {
+  const p = PAGES[page];
+  $("code").textContent = page.toUpperCase();
+  $("cmd").placeholder = p.hint;
+  $("cmd").ariaLabel = p.label;
+  $("keys").replaceChildren(...p.keys.flatMap(([k, v]) => [el("span", {class: "om-key"}, k), ` ${v} \u00a0`]));
 }
 
 // ---------- command line
 const cmd = $("cmd"), menu = $("menu");
 let picks = [], pick = 0, asked = 0, pickedFor = "";
 const about = typed => [page, C.sel, typed].join("\n");
-// What Enter could do with the typed words, best first. Each has a run().
+// What Enter could do with the typed words, best first. Each has args to act on, or go().
 async function options(typed) {
-  const to = {task: "TASK", cal: "CAL"}[typed.toLowerCase()];
-  const jump = to && to.toLowerCase() !== page ? [{code: to, label: `Go to ${to}`, note: "page", go: () => go(to.toLowerCase())}] : [];
-  if (page === "cal") return [...jump, ...await calOptions(typed)];
-  const p = await call("preview", typed);
-  const task = (p, how = "") => ({code: "TASK", label: `Add “${p.text}”${how}`, note: [p.high && "important", p.due ? (p.due === S.today ? "today" : nice(p.due)) : "no date"].filter(Boolean).join(", "), args: ["add", p.text, p.due, p.high]});
-  return [...jump, task(p), ...(p.due || p.high ? [task({text: typed, due: null, high: false}, " exactly as typed")] : []), ...await timed(typed)];
+  const to = typed.toLowerCase(), code = to.toUpperCase();
+  return [...(Object.hasOwn(PAGES, to) && to !== page ? [{code, label: `Go to ${code}`, note: "page", go: () => go(to)}] : []), ...await PAGES[page].options(typed)];
 }
 async function suggest() {
   const typed = cmd.value.trim(), n = ++asked;
@@ -324,7 +352,7 @@ async function submit() {
     busy = true;
     try { p = (await options(typed))[0]; } catch (e) { return say(e.message, true); } finally { busy = false; }
   }
-  if (!p.go && page === "cal" && !leave()) return;
+  if (!p.go && page === "cal" && !leave() || PAGES[page].exit && !await PAGES[page].exit()) return;
   if (p.go || await act(...p.args)) { cmd.value = ""; picks = []; asked++; paint(); }
   if (p.go) { cmd.blur(); p.go(); }
 }
@@ -334,7 +362,7 @@ cmd.onblur = () => { menu.hidden = true; };
 cmd.onkeydown = e => {
   if (e.isComposing) return;
   if (e.key === "Enter") submit();
-  else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && picks.length) { pick = (pick + 1) % picks.length; paint(); }
+  else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && picks.length) { pick = (pick + (e.key === "ArrowDown" ? 1 : picks.length - 1)) % picks.length; paint(); }
   else if (e.key === "Escape") { cmd.value = ""; suggest(); cmd.blur(); }
   else return;
   e.preventDefault();
@@ -345,10 +373,17 @@ $("go").onclick = submit;
 // ---------- keys, clock, theme
 $("undo").onclick = () => act("undo");
 $("theme").onclick = async () => { if (!S) return; S.theme = S.theme === "night" ? "day" : "night"; document.documentElement.dataset.theme = S.theme; $("theme").textContent = S.theme === "night" ? "Day theme" : "Night theme"; await call("theme", S.theme); };
+// Undo inside a text box: WebKitGTK leaves these keys to the app.
 document.addEventListener("keydown", e => {
-  if (e.target.tagName === "INPUT" || editing) return;
+  const k = e.key.toLowerCase();
+  if (!e.ctrlKey || e.altKey || !/^(INPUT|TEXTAREA)$/.test(e.target.tagName) || k !== "z" && k !== "y") return;
+  e.preventDefault();
+  document.execCommand(k === "y" || e.shiftKey ? "redo" : "undo");
+});
+document.addEventListener("keydown", e => {
+  if (/^(INPUT|TEXTAREA)$/.test(e.target.tagName) || editing) return;
   if (e.key === "/") cmd.focus();
-  else if (page === "cal" && calKey(e)) ;
+  else if (PAGES[page].key?.(e)) ;
   else if (e.ctrlKey && e.key === "z") act("undo");
   else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     const rows = [...document.querySelectorAll(".om-task")], i = rows.indexOf(document.activeElement);
