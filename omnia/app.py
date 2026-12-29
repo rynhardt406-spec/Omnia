@@ -17,6 +17,7 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2  # noqa: E402
 
 from .events import Calendar, Event, parse_event, squash  # noqa: E402
+from .journal import Journal, parse_past  # noqa: E402
 from .tasks import Store, TaskError, parse_date, parse_entry  # noqa: E402
 
 APP_ID = "io.github.omnia.Omnia"
@@ -67,10 +68,12 @@ class Bridge:
     def __init__(self, store, config, google=None):
         self.store, self.config, self._google = store, config, google
         self.cal = Calendar(store)
+        self.log = Journal(store)
 
     def state(self):
         v = vault_of(self.store.folder)
         return {**self.store.state(), "folder": str(self.store.folder), "vault": v.name if v else None,
+                "wrote": self.log.has(self.store.today().isoformat()),
                 **{k: self.config[k] for k in ("theme", "view", "google", "hidden", "add_to")}}
 
     def preview(self, text):
@@ -109,6 +112,28 @@ class Bridge:
 
     def theme(self, name):
         self._set("theme", "day" if name == "day" else "night")
+
+    # ---------- journal
+    def entry(self, day):
+        """One day's entry. If it cannot be read the page has to know, so it never writes over it."""
+        try:
+            return self.log.entry(day)
+        except TaskError as e:
+            return {"day": day, "text": "", "file": "", "exists": False, "error": str(e)}
+
+    def entries(self):
+        return self.log.entries()
+
+    def save_entry(self, day, base, text):
+        return self.log.save(day, base, text)
+
+    def add_line(self, day, line):
+        return self.log.add(day, line)
+
+    def look_back(self, text):
+        """The day some typed words name, if any, and the entries that have them."""
+        d = parse_past(text, self.store.today())
+        return {"day": d.isoformat() if d else None, "found": self.log.find(text) if len(text) > 1 else []}
 
     # ---------- calendar
     def events(self, lo, hi):
@@ -253,11 +278,12 @@ class Page(WebKit2.WebView):
         super().__init__(user_content_manager=WebKit2.UserContentManager())
         self.bridge, self.seen = bridge, None
         self.worker = ThreadPoolExecutor(1, "google")
+        self.unsaved = False  # the last journal save failed
         m = self.get_user_content_manager()
         m.connect("script-message-received::omnia", self.on_message)
         m.register_script_message_handler("omnia")
         self.connect("decide-policy", self.on_policy)
-        self.connect("context-menu", lambda *_: True)
+        self.connect("context-menu", lambda _v, _m, _e, hit: not hit.context_is_editable())  # paste, where one can type
         self.connect("web-process-terminated", lambda *_: self.reload())
         self.set_background_color(Gdk.RGBA(0, 0, 0, 1))
         self.load_uri((UI / "index.html").as_uri())
@@ -282,16 +308,20 @@ class Page(WebKit2.WebView):
             if msg["do"] not in ALLOWED:
                 raise TaskError("Unknown request.")
             return getattr(self.bridge, msg["do"])(*msg["args"])
-        self.answer(msg["id"], work)
+        self.answer(msg["id"], work, msg["do"] == "save_entry")
 
-    def answer(self, id, work):
+    def answer(self, id, work, saving=False):
         out = {"id": id}
+        if saving:
+            self.unsaved = True
         try:
             r = work()
             if isinstance(r, Job):
                 self.worker.submit(r.run).add_done_callback(lambda f: GLib.idle_add(self.finish, id, r, f))
                 return
             out["ok"] = r
+            if saving:
+                self.unsaved = False
         except TaskError as e:
             out["error"] = str(e)
         except Exception as e:  # show it rather than leave the page waiting
@@ -310,6 +340,13 @@ class Page(WebKit2.WebView):
     def send(self, name, data):
         self.evaluate_javascript(f"window.omnia&&omnia.{name}({json.dumps(data)})", -1, None, None, None, None)
 
+    def closing(self, then):
+        """Let the page hand over what is still being typed, then go on. A stuck page gets a second."""
+        left = [then]
+        go = lambda *_: left and left.pop()(self.unsaved) and False
+        GLib.timeout_add(1000, go)
+        self.evaluate_javascript("window.omnia&&omnia.closing()", -1, None, None, None, go)
+
     def watch(self):
         """Notice edits made in Obsidian, and midnight."""
         sig = self.bridge.store.signature()
@@ -323,7 +360,7 @@ class Page(WebKit2.WebView):
 class Omnia(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID)
-        self.win = None
+        self.win, self.warned = None, False
 
     def do_activate(self):
         if self.win:
@@ -333,7 +370,7 @@ class Omnia(Gtk.Application):
         self.win = Gtk.ApplicationWindow(application=self, title="Omnia", icon_name="omnia")
         self.win.set_default_size(int(c["width"]), int(c["height"]))
         self.win.set_size_request(480, 400)
-        page = Page(Bridge(Store(Path(c["folder"]).expanduser()), c))
+        page = self.page = Page(Bridge(Store(Path(c["folder"]).expanduser()), c))
         self.win.add(page)
         self.win.connect("notify::is-active", lambda w, _: w.is_active() and page.send("woke", None))
         self.win.connect("delete-event", self.on_close)
@@ -343,7 +380,17 @@ class Omnia(Gtk.Application):
         if not win.is_maximized():
             self.config["width"], self.config["height"] = win.get_size()
         save_config(self.config)
-        return False
+
+        def leave(unsaved):
+            # Words that could not be saved are shown once more. Closing again lets them go.
+            if unsaved and not self.warned:
+                self.warned = True
+                self.page.send("stuck", None)
+                GLib.timeout_add_seconds(30, lambda: setattr(self, "warned", False) or False)
+            else:
+                win.destroy()
+        self.page.closing(leave)
+        return True
 
 
 def main():

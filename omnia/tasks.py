@@ -199,6 +199,7 @@ class Store:
         self.folder = Path(folder)
         self.today = today
         self.undo_stack = []
+        self.known = {}  # notes already looked at: path -> (stamp, text, tasks)
 
     # reading
     def notes(self):
@@ -222,14 +223,28 @@ class Store:
     def read(self, path):
         return path.read_bytes().decode("utf-8")
 
+    def look(self, path):
+        """A note's text and tasks, read again only when it changed. For showing, not for editing."""
+        s = path.stat()
+        stamp = (s.st_mtime_ns, s.st_size, s.st_ino)
+        old = self.known.get(path)
+        if not old or old[0] != stamp:
+            text = self.read(path)
+            old = self.known[path] = stamp, text, parse_note(text, path.relative_to(self.folder).as_posix())
+        return old
+
+    def peek(self, path):
+        return self.look(path)[1]
+
     def state(self):
-        tasks, unread = [], []
+        tasks, unread, there = [], [], set()
         for p in self.notes():
-            rel = p.relative_to(self.folder).as_posix()
+            there.add(p)
             try:
-                tasks += parse_note(self.read(p), rel)
+                tasks += self.look(p)[2]
             except (OSError, UnicodeDecodeError):
-                unread.append(rel)
+                unread.append(p.relative_to(self.folder).as_posix())
+        self.known = {p: v for p, v in self.known.items() if p in there}
         return {"today": self.today().isoformat(), "tasks": tasks, "unread": unread,
                 "missing": not self.folder.is_dir(), "canUndo": bool(self.undo_stack)}
 
