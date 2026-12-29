@@ -205,6 +205,8 @@ class Store:
     def notes(self):
         for root, dirs, files in os.walk(self.folder):
             dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            if Path(root) == self.folder / "Bible":  # the text of a Bible is 1189 notes without tasks
+                dirs[:] = [d for d in dirs if not Path(root, d, f"{d} Bible.md").is_file()]
             for f in sorted(files):
                 if f.lower().endswith(".md") and not f.startswith("."):
                     yield Path(root, f)
