@@ -20,6 +20,9 @@ from .bible import Bible, guess  # noqa: E402
 from .canon import PROTESTANT, SECTIONS  # noqa: E402
 from .events import Calendar, Event, parse_event, squash  # noqa: E402
 from .journal import Journal, parse_past  # noqa: E402
+from .letterboxd import SITE, Letterboxd, many, read_export, user_name  # noqa: E402
+from .life import Life  # noqa: E402
+from .pics import Pics  # noqa: E402
 from .tasks import Store, TaskError, parse_date, parse_entry  # noqa: E402
 
 APP_ID = "io.github.omnia.Omnia"
@@ -27,7 +30,15 @@ UI = Path(__file__).parent / "ui"
 CONFIG = Path(os.environ.get("OMNIA_CONFIG") or Path(GLib.get_user_config_dir(), "omnia", "config.json"))
 DEFAULTS = {"folder": "~/Documents/Obsidian Vault/Omnia", "theme": "night", "width": 1200, "height": 800,
             "view": "month", "google": False, "hidden": [], "add_to": "note",
-            "bible_at": "John 1", "bible": "", "beside": ""}
+            "bible_at": "John 1", "bible": "", "beside": "", "photos": "~/Pictures", "shots": False, "start": "day",
+            "letterboxd": ""}
+# One for each day, from the best known.
+VERSES = """Psalm 90:12|Proverbs 3:5-6|Philippians 4:6-7|Romans 8:28|Isaiah 41:10|Joshua 1:9|Matthew 11:28-29|Psalm 23:1-3|Jeremiah 29:11|John 14:27|
+2 Corinthians 5:17|Lamentations 3:22-23|Psalm 46:1|Galatians 5:22-23|Romans 12:2|Hebrews 11:1|Micah 6:8|Psalm 119:105|1 Corinthians 10:13|James 1:5|
+Ephesians 2:8-9|Matthew 6:33|Psalm 27:1|Isaiah 40:31|1 Peter 5:7|Colossians 3:23|Psalm 37:4-5|John 15:5|2 Timothy 1:7|Romans 5:8|Proverbs 16:3|
+1 John 1:9|Psalm 118:24|Matthew 5:16|Philippians 4:13|Hebrews 4:16|Psalm 34:18|Isaiah 26:3|John 8:12|Romans 15:13|Ecclesiastes 3:1|
+1 Thessalonians 5:16-18|Psalm 121:1-2|Proverbs 4:23|John 3:16|Ephesians 4:32|Deuteronomy 31:6|Psalm 139:14|James 4:7|Matthew 7:7|Zephaniah 3:17|
+1 Corinthians 13:4-5|Psalm 51:10|Isaiah 43:2|Romans 8:38-39|Hebrews 12:1|Psalm 16:11|John 16:33|Galatians 6:9|Psalm 103:2-4|Revelation 21:4""".replace("\n", "").split("|")
 
 
 def load_config():
@@ -73,12 +84,15 @@ class Bridge:
         self.cal = Calendar(store)
         self.log = Journal(store)
         self.word = Bible(store)
+        self.lives = Life(store, self.word, self.log)
+        self.boxd = Letterboxd(store, CONFIG.with_name("letterboxd.json"), Path(GLib.get_user_cache_dir(), "omnia", "posters"))
+        self.pictures = Pics(store, Path(GLib.get_user_cache_dir(), "omnia", "photos"))
 
     def state(self):
         v = vault_of(self.store.folder)
         return {**self.store.state(), "folder": str(self.store.folder), "vault": v.name if v else None,
                 "wrote": self.log.has(self.store.today().isoformat()), "word": self._word(),
-                **{k: self.config[k] for k in ("theme", "view", "google", "hidden", "add_to")}}
+                **{k: self.config[k] for k in ("theme", "view", "google", "hidden", "add_to", "start", "letterboxd")}}
 
     def preview(self, text):
         return parse_entry(text, self.store.today())
@@ -231,14 +245,167 @@ class Bridge:
         board.store()
 
     def choose_epub(self):
+        return self.choose_file("Choose a Bible (EPUB)", "EPUB books", ("epub", "EPUB", "Epub"), "application/epub+zip")
+
+    def choose_file(self, title, kind, ends, mime=None):
         app = Gio.Application.get_default()
-        d = Gtk.FileChooserNative.new("Choose a Bible (EPUB)", app and app.get_active_window(), Gtk.FileChooserAction.OPEN, "Choose", "Cancel")
+        d = Gtk.FileChooserNative.new(title, app and app.get_active_window(), Gtk.FileChooserAction.OPEN, "Choose", "Cancel")
         f = Gtk.FileFilter()
-        f.set_name("EPUB books")
-        f.add_mime_type("application/epub+zip")
-        for end in ("epub", "EPUB", "Epub"):
+        f.set_name(kind)
+        if mime:
+            f.add_mime_type(mime)
+        for end in ends:
             f.add_pattern("*." + end)
         d.add_filter(f)
+        path = d.get_filename() if d.run() == Gtk.ResponseType.ACCEPT else None
+        d.destroy()
+        return path
+
+    # ---------- food, training, films, books, habits
+    def life(self, food, gym, lift):
+        """Everything those pages show; food and gym are the days they are open at."""
+        x, films = self.lives, self.lives.films()
+        for f in films["seen"] + films["watch"]:
+            f["poster"] = self.boxd.poster_of(f["title"], f["year"])
+        films["unsent"] = len(self.boxd.unsent()) if self.config["letterboxd"] else 0
+        return {"food": x.food(food), "gym": x.gym(gym, lift), "films": films, "books": x.books(), **x.habits()}
+
+    def verse(self):
+        """A verse for today, in the version that is read."""
+        have = self.word.versions()
+        version = self.config["bible"] if self.config["bible"] in have else have[0] if have else ""
+        at = self.word.place(VERSES[self.store.today().toordinal() % len(VERSES)])
+        return {**at, "version": version, "text": self.word.quote(version, at["b"], at["c"], at["a"], at["z"]) if version else ""}
+
+    def life_options(self, kind, text, day, file):
+        return self.lives.options(kind, text, day, file)
+
+    def life_add(self, kind, day, line):
+        return self.lives.add(kind, day, line)
+
+    def life_change(self, kind, ref, text, day):
+        return self.lives.change(kind, ref, text, day)
+
+    def life_remove(self, ref):
+        return self.lives.remove(ref)
+
+    def water(self, day, n):
+        return self.lives.water(day, n)
+
+    def goals(self, kcal, protein, cups):
+        return self.lives.goals(kcal, protein, cups)
+
+    def dinner(self, day, text):
+        return self.lives.dinner(day, text)
+
+    def buy(self, text):
+        return self.lives.buy(text)
+
+    def tidy(self):
+        return self.lives.tidy()
+
+    def saw(self, ref, rating):
+        return self.lives.saw(ref, rating)
+
+    def add_book(self, title, author, pages, status):
+        return self.lives.add_book(title, author, pages, status)
+
+    def set_book(self, file, author, pages, status, rating):
+        return self.lives.set_book(file, author, pages, status, rating)
+
+    def read_to(self, file, page, day):
+        return self.lives.read_to(file, page, day)
+
+    def quote(self, file, page, text):
+        return self.lives.quote(file, page, text)
+
+    def tick(self, name, day, amount):
+        return self.lives.tick(name, day, amount)
+
+    # ---------- Letterboxd
+    def boxd_link(self, name):
+        """Connect a profile, if it is there; with no name, let go of it. The films stay."""
+        if not name.strip():
+            self._set("letterboxd", "")
+            return "Letterboxd is no longer connected"
+        user = user_name(name)
+
+        def done(found):
+            self._set("letterboxd", user)
+            return f"Connected to {user}. " + self._brought(self.boxd.merge(found))
+        return Job(lambda: self.boxd.fetch(user), done, lane="boxd")
+
+    def boxd_sync(self):
+        user = self.config["letterboxd"]
+        if not user:
+            raise TaskError("Letterboxd is not connected.")
+        return Job(lambda: self.boxd.fetch(user), lambda found: self._brought(self.boxd.merge(found)), lane="boxd")
+
+    def boxd_import(self):
+        path = self.choose_export()
+        if not path:
+            return None
+        return Job(lambda: read_export(path), lambda got: self._brought(self.boxd.merge(*got, label="Imported films from Letterboxd")), lane="boxd")
+
+    @staticmethod
+    def _brought(n):
+        parts = [n["new"] and f"{many(n['new'], 'new film')}", n["changed"] and f"{many(n['changed'], 'rating')} changed", n["watch"] and f"{n['watch']} for the watchlist"]
+        return ", ".join(p for p in parts if p) or "No new films"
+
+    def boxd_export(self):
+        """Write the films Letterboxd lacks to a file, and open the page that takes it."""
+        file, n = self.boxd.export(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) or Path.home())
+        self.browse(SITE + "/import/")
+        return f"{many(n)} in Downloads/{file.name}. Choose that file on the page that opened."
+
+    def browse(self, uri):
+        try:
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+        except GLib.Error:
+            raise TaskError(f"Your browser could not be opened. Go to {uri}")
+
+    def choose_export(self):
+        return self.choose_file("Choose your Letterboxd export (.zip)", "Letterboxd export", ("zip", "ZIP"))
+
+    # ---------- photos
+    def photos(self):
+        folder = self.config["photos"]
+        return Job(lambda: {"folder": folder, "there": Path(folder).expanduser().is_dir(), "shots": self.config["shots"], "photos": self.pictures.look(folder)}, lane="photos")
+
+    def photo_notes(self):
+        return self.pictures.notes()
+
+    def thumbs(self, rels):
+        folder = self.config["photos"]
+        return Job(lambda: self.pictures.thumbs(folder, rels), lane="photos")
+
+    def photo(self, rel):
+        return self.pictures.inside(self.config["photos"], rel).resolve().as_uri()
+
+    def open_photo(self, rel):
+        try:
+            Gio.AppInfo.launch_default_for_uri(self.photo(rel), None)
+        except GLib.Error:
+            raise TaskError("That photo could not be opened.")
+
+    def caption(self, rel, text):
+        return self.pictures.caption(rel, text)
+
+    def album(self, name, rel, on):
+        return self.pictures.album(name, rel, on)
+
+    def shots(self, on):
+        self._set("shots", bool(on))
+
+    def photo_folder(self):
+        path = self.choose_folder()
+        if path:
+            self._set("photos", path)
+        return bool(path)
+
+    def choose_folder(self):
+        app = Gio.Application.get_default()
+        d = Gtk.FileChooserNative.new("Choose your photo folder", app and app.get_active_window(), Gtk.FileChooserAction.SELECT_FOLDER, "Choose", "Cancel")
         path = d.get_filename() if d.run() == Gtk.ResponseType.ACCEPT else None
         d.destroy()
         return path
@@ -376,7 +543,7 @@ class Bridge:
             raise TaskError("Obsidian could not be opened.")
 
 
-ALLOWED = {n for n in vars(Bridge) if not n.startswith("_")} - {"vault", "obsidian", "choose_epub"}
+ALLOWED = {n for n in vars(Bridge) if not n.startswith("_")} - {"vault", "obsidian", "choose_epub", "choose_folder", "choose_file", "choose_export", "browse"}
 
 
 class Page(WebKit2.WebView):
@@ -385,7 +552,7 @@ class Page(WebKit2.WebView):
     def __init__(self, bridge):
         super().__init__(user_content_manager=WebKit2.UserContentManager())
         self.bridge, self.seen = bridge, None
-        self.lanes = {n: ThreadPoolExecutor(1, n) for n in ("google", "bible")}  # so neither waits for the other
+        self.lanes = {n: ThreadPoolExecutor(1, n) for n in ("google", "bible", "photos", "boxd")}  # so neither waits for the other
         self.unsaved = False  # the last save of a journal entry or a verse note failed
         m = self.get_user_content_manager()
         m.connect("script-message-received::omnia", self.on_message)

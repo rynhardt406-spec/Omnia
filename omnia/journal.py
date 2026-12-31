@@ -38,6 +38,8 @@ def merge(base, mine, theirs):
         return theirs
     if theirs == base:
         return mine
+    if not base:  # both began on an empty page
+        return theirs + "\n" + mine
     b, m, t = (x.split("\n") for x in (base, mine, theirs))
     # Lines neither side touched: the stretches of b that are in both m and t.
     same = []

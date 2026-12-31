@@ -58,13 +58,16 @@ async function refresh() {
   try {
     const s = await call("state");
     newDay(s.today);
-    const span = spanOf(), ev = await call("events", ...span), text = JSON.stringify([s, ev, span]);
+    const span = spanOf(), [ev, life] = await Promise.all([call("events", ...span), call("life", ...lifeOf())]), text = JSON.stringify([s, ev, span, life]);
     PAGES[page].load?.();
     if (text === shown) return;  // a redraw could swallow a click
     const unread = S && S.unread.join(", ");
     s.unread.push(...ev.bad);
+    s.shopping = s.tasks.filter(t => t.file === "Shopping.md");
+    s.tasks = s.tasks.filter(t => t.file !== "Shopping.md");
     S = s;
     E = ev;
+    V = life;
     shown = text;
     draw();
     if (S.unread.join(", ") !== (unread || "")) say(S.unread.length ? `Could not read ${S.unread.join(", ")}.` : "", !!S.unread.length);
@@ -134,7 +137,7 @@ function row(t, where) {
   else if (t.due && t.due > S.today && !onDay) right = nice(t.due);
   else if (t.due && where === "Tasks") right = "today";
   else if (t.repeat) right = "repeats";
-  const src = note !== "Tasks" && el("button", {class: "src", tabindex: -1, title: `Open ${t.file} in Obsidian`,
+  const src = note !== "Tasks" && where !== "Shopping list" && el("button", {class: "src", tabindex: -1, title: `Open ${t.file} in Obsidian`,
     onclick: e => { e.stopPropagation(); call("open_note", t.file).catch(x => say(x.message, true)); }}, note.split("/").pop());
   const r = el("div", {class: "om-row om-task", tabindex: 0, "data-key": k,
     onclick: () => edit(t, k), onfocus: () => focusKey = k,
@@ -177,7 +180,8 @@ function closeEdit() { focusKey = editing.k; editing = null; draw(true); }
 function followEdit() {
   const {t, where} = editing;
   if (t.src) return followEvent();
-  const same = S.tasks.filter(x => x.file === t.file && x.raw === t.raw).sort((a, b) => Math.abs(a.line - t.line) - Math.abs(b.line - t.line))[0];
+  if (t.kind) return followLine();
+  const same = [...S.tasks, ...S.shopping].filter(x => x.file === t.file && x.raw === t.raw).sort((a, b) => Math.abs(a.line - t.line) - Math.abs(b.line - t.line))[0];
   if (same) t.line = same.line;
   editing.k = same ? key(t, where) : null;  // never sit in for a different task
   return !!same;
@@ -244,10 +248,10 @@ function draw(focusRow = false) {
     main.replaceChildren(el("p", {class: "om-body om-late"}, `The folder ${S.folder} is missing. Put it back and Omnia will carry on.`));
     return;
   }
-  if (view.update && main.className === page) return view.update();
+  if (view.update && main.className === "at-" + page) return view.update();
   const found = !editing || followEdit(), caret = editing?.form?.contains(was) && was.tagName === "INPUT" && [was.selectionStart, was.selectionEnd];
   const settle = page === "cal" && holdScroll();
-  main.className = page;
+  main.className = "at-" + page;
   main.replaceChildren(...view.draw());
   main.scrollTop = top;
   if (settle) settle();
@@ -255,7 +259,7 @@ function draw(focusRow = false) {
   if (editing && !(editing.form?.isConnected)) {
     // Its task is gone or was reworded outside: keep what was typed in view.
     page === "cal" ? main.querySelector(".bar").after(editing.form) : main.prepend(editing.form);
-    if (!found) editing.form.querySelector(".bad").textContent = `This ${editing.t.src ? "event" : "task"} was changed in ${editing.t.src === "google" ? "Google" : "Obsidian"}. Copy what you need, then press Cancel.`;
+    if (!found) editing.form.querySelector(".bad").textContent = `This ${editing.t.src ? "event" : editing.t.kind ? "line" : "task"} was changed in ${editing.t.src === "google" ? "Google" : "Obsidian"}. Copy what you need, then press Cancel.`;
   }
   if (caret) { was.focus(); was.setSelectionRange(...caret); }
   // Keep the keyboard where it was, or on the next row if that one left.
@@ -293,7 +297,7 @@ PAGES.task = {
 };
 
 // ---------- sidebar: the pages that exist open, the rest wait
-const FN = [["DAY", "home"], ["TASK", "tasks"], ["CAL", "calendar"], ["LOG", "journal"], ["WORD", "Bible"], ["PRAY", "prayer"], ["FOOD", "diet"], ["GYM", "training"], ["BOOK", "reading"], ["FILM", "films"], ["PICS", "photos"], ["HEAT", "habits"]];
+const FN = [["DAY", "home"], ["TASK", "tasks"], ["CAL", "calendar"], ["LOG", "journal"], ["WORD", "Bible"], ["FOOD", "diet"], ["GYM", "training"], ["BOOK", "reading"], ["FILM", "films"], ["PICS", "photos"], ["HEAT", "habits"]];
 const side = () => $("side").replaceChildren(...FN.map(([code, words]) => {
   const name = code.toLowerCase(), built = PAGES[name];
   return el("button", built ? {"aria-current": name === page && "page", onclick: () => go(name)} : {disabled: true, title: "Not built yet"},
@@ -376,6 +380,7 @@ $("theme").onclick = async () => { if (!S) return; S.theme = S.theme === "night"
 // Undo inside a text box: WebKitGTK leaves these keys to the app.
 document.addEventListener("keydown", e => {
   const k = e.key.toLowerCase();
+  if (e.target === cmd && !cmd.value && e.ctrlKey && !e.altKey && !e.shiftKey && k === "z") { e.preventDefault(); return act("undo"); }  // nothing typed: the last change
   if (!e.ctrlKey || e.altKey || !/^(INPUT|TEXTAREA)$/.test(e.target.tagName) || k !== "z" && k !== "y") return;
   e.preventDefault();
   document.execCommand(k === "y" || e.shiftKey ? "redo" : "undo");

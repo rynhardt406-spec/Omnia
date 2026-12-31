@@ -44,7 +44,7 @@ def outside():
 def inside():
     sys.path.insert(0, str(ROOT))
     from omnia.events import Event
-    from omnia.google import Google, ICalGLib
+    from omnia.google import ECal, Google, ICalGLib
     from omnia.tasks import TaskError
     today = dt.date(2026, 12, 28)
     D = dt.date.fromisoformat
@@ -159,6 +159,11 @@ def inside():
     r = look(ask=True)
     chk("offline still shows what is there", (len(r["events"]), r["trouble"]), (was_there, []))
     g.refresh = real
+    for e in g.look(D("2026-12-01"), D("2027-03-01"))["events"]:  # the fixed days above can be the real today, which the page shows
+        try:
+            g.remove(g.client(e["cal"]), e["uid"], None, ECal.ObjModType.ALL)
+        except (GLib.Error, TaskError):  # another day of the same series
+            pass
     accounts[0]["expired"] = True
     chk("expired sign-in", look()["step"], "expired")
     h = Google(lambda: [])

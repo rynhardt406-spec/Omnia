@@ -11,7 +11,9 @@ from gi.repository import GLib
 
 from ui import D, chk, day as d, drive
 
-rnd = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else None)
+seed = int(sys.argv[4]) if len(sys.argv) > 4 else random.randrange(10**6)
+print("seed", seed)
+rnd = random.Random(seed)
 note = D / "Journal" / f"{d(0)}.md"
 outside = []
 
@@ -36,7 +38,7 @@ def check(r):
     chk(f"{len(outside)} lines from outside, each kept once", all(kept.count(x + "\n") == 1 for x in outside) and len(outside) == 12 or "alone" in sys.argv)
     if mine != typed + "\n":
         at = next((i for i, (a, b) in enumerate(zip(mine, typed)) if a != b), min(len(mine), len(typed)))
-        print(f"  from letter {at}: typed {typed[at - 20:at + 60]!r}\n  note has {mine[at - 20:at + 60]!r}")
+        print(f"  from letter {at}: typed {typed[max(0, at - 20):at + 60]!r}\n  note has {mine[max(0, at - 20):at + 60]!r}")
 
 
 GLib.timeout_add(1900, lambda: GLib.timeout_add(rnd.randint(400, 900), obsidian) and False)
