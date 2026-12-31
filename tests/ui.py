@@ -41,8 +41,10 @@ def chk(name, ok):
 
 
 def drive(steps, google=None, limit=58, **config):
-    bridge = app.Bridge(app.Store(D), {**app.DEFAULTS, **config}, google)
+    bridge = app.Bridge(app.Store(D), {**app.DEFAULTS, "start": "task", "photos": str(D.parent.parent / "Photos"), **config}, google)
     bridge.obsidian = opened.append
+    bridge.boxd.memory, bridge.boxd.cache = D.parent.parent / "letterboxd.json", D.parent.parent / "posters"
+    bridge.pictures.cache = D.parent.parent / "cache"
     bridge.open_accounts = lambda: opened.append("accounts")
     app.Page.CHECK_EVERY = 60
     win = Gtk.OffscreenWindow()

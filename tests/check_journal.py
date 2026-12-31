@@ -25,7 +25,7 @@ title = "return document.querySelector('.bar h2').textContent"
 pause = (lambda: None, "WAIT")
 
 steps = [
-    ("return [...document.querySelectorAll('.side b')].map(x=>x.textContent).join()", is_("sidebar", lambda r: r == "DAY,TASK,CAL,LOG,WORD,PRAY,FOOD,GYM,BOOK,FILM,PICS,HEAT")),
+    ("return [...document.querySelectorAll('.side b')].map(x=>x.textContent).join()", is_("sidebar", lambda r: r == "DAY,TASK,CAL,LOG,WORD,FOOD,GYM,BOOK,FILM,PICS,HEAT")),
     ("return Q('.side button','LOG').textContent", is_("not written yet", lambda r: r == "LOGjournal")),
     ("Q('.side button','LOG').click()", None),
     ("return [document.querySelector('.bar h2').textContent,document.activeElement===write,write.value,write.readOnly,$('code').textContent].join('|')", is_("opens today, ready to write", lambda r: r == f"{long(0)}|true||false|LOG")),

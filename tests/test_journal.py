@@ -15,6 +15,10 @@ TODAY = "2026-12-28"
 
 
 class Text(unittest.TestCase):
+    def test_a_blank_line_first_on_an_empty_page(self):
+        self.assertEqual(merge("", "\n", "outside"), "outside\n\n")
+        self.assertEqual(merge("", "mine", "outside"), "outside\nmine")
+
     def test_line_ends_survive(self):
         for raw in ["a\n", "a\n\n", "a\r\nb\r\n", "a\r\n\r\n", ""]:
             self.assertEqual(written(shown(raw), raw), raw)
